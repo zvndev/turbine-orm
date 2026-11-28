@@ -2,6 +2,9 @@
   "name": "turbine-orm-site",
   "version": "0.1.0",
   "private": true,
+  "engines": {
+    "node": ">=22.18 <25"
+  },
   "description": "Documentation site for turbine-orm (turbineorm.dev)",
   "scripts": {
     "predev": "node scripts/gen-version.mjs && node scripts/gen-changelog.mjs",

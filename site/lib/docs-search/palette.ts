@@ -171,8 +171,8 @@ export async function searchDocs(args: {
 }
 
 /**
- * Whether a key is a Headband search key, the only kind this box will put in a browser. An
- * admin key pasted into the wrong variable is refused, not shipped.
+ * Whether a key is a Headband search key, the only kind this box searches with. The bundle never
+ * holds another kind: next.config.mjs stops a build whose browser key is not a search key.
  */
 export function isSearchKey(key: string | undefined): key is string {
   return /^hb_src_\S+$/.test(key?.trim() ?? '');

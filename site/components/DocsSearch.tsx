@@ -131,28 +131,54 @@ export function DocsSearchPalette({ open, onClose }: { open: boolean; onClose: (
   const [answer, setAnswer] = useState<ShownAnswer | null>(null);
   // The query whose search is slow, so the title filter shows meanwhile.
   const [slowQuery, setSlowQuery] = useState<string | null>(null);
+  // The query Enter was pressed on while the list still showed an earlier query's hits. Its row
+  // opens once this query's own answer (or the title filter) is shown, never the earlier hit.
+  const [pendingEnter, setPendingEnter] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const router = useRouter();
   const searchClient = docsSearchClient();
   const q = query.trim();
 
+  // Cleared on close, so a reopened box never shows the last query, even for a frame.
   useEffect(() => {
-    if (!open) return;
+    if (open) return;
     setQuery('');
     setChosen(null);
     setAnswer(null);
     setSlowQuery(null);
+    setPendingEnter(null);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    // Focus goes back where it was when the box closes, and the page behind does not scroll.
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const focus = setTimeout(() => inputRef.current?.focus(), 20);
     // Wakes the engine behind the docs index now, so the first search does not wait for it.
     searchClient?.warmOnFocus(DOCS_SEARCH_INDEX);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        onClose();
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      // Tab stays inside the box.
+      const items = [...(panelRef.current?.querySelectorAll<HTMLElement>('input, button') ?? [])];
+      if (items.length === 0) return;
+      const at = items.indexOf(document.activeElement as HTMLElement);
+      e.preventDefault();
+      items[(at + (e.shiftKey ? -1 : 1) + items.length) % items.length]?.focus();
     };
     document.addEventListener('keydown', onKey);
     return () => {
       clearTimeout(focus);
       document.removeEventListener('keydown', onKey);
+      document.body.style.overflow = overflow;
+      opener?.focus();
     };
   }, [open, searchClient, onClose]);
 
@@ -183,6 +209,8 @@ export function DocsSearchPalette({ open, onClose }: { open: boolean; onClose: (
   let shown: PaletteResult[] = titles;
   let fromHeadband = false;
   let degraded = false;
+  // Shown hits are an earlier query's, standing in until this query's answer.
+  let provisional = false;
   if (searchClient && q) {
     if (answer?.query === q) {
       shown = answer.results;
@@ -196,6 +224,7 @@ export function DocsSearchPalette({ open, onClose }: { open: boolean; onClose: (
     ) {
       shown = answer.results;
       fromHeadband = true;
+      provisional = true;
     }
   }
   const activeIndex = chosen ? Math.max(shown.findIndex((r) => r.key === chosen), 0) : 0;
@@ -211,12 +240,24 @@ export function DocsSearchPalette({ open, onClose }: { open: boolean; onClose: (
     router.push(result.href);
   };
 
+  // Enter pressed on an earlier query's hits opens this query's top row once it is shown.
+  const settled = pendingEnter !== null && pendingEnter === q && !provisional;
+  const settledRow = settled ? shown[activeIndex] : undefined;
+  useEffect(() => {
+    if (!settled) return;
+    setPendingEnter(null);
+    if (settledRow) {
+      onClose();
+      router.push(settledRow.href);
+    }
+  }, [settled, settledRow, onClose, router]);
+
   if (!open) return null;
 
   return (
     <div className="docs-search-overlay" role="dialog" aria-modal="true" aria-label="Search the docs">
       <div className="docs-search-backdrop" onClick={onClose} role="presentation" />
-      <div className="docs-search-panel">
+      <div className="docs-search-panel" ref={panelRef}>
         <div className="docs-search-input-row">
           <SearchIcon />
           <input
@@ -238,6 +279,7 @@ export function DocsSearchPalette({ open, onClose }: { open: boolean; onClose: (
             onChange={(e) => {
               setQuery(e.target.value);
               setChosen(null);
+              setPendingEnter(null);
             }}
             onKeyDown={(e) => {
               if (e.key === 'ArrowDown') {
@@ -248,7 +290,10 @@ export function DocsSearchPalette({ open, onClose }: { open: boolean; onClose: (
                 moveTo((activeIndex - 1 + shown.length) % Math.max(shown.length, 1));
               } else if (e.key === 'Enter' && shown[activeIndex]) {
                 e.preventDefault();
-                select(shown[activeIndex]);
+                // A row the reader moved to was their choice; the top row of an earlier query's
+                // hits was not, so that waits for this query's own answer.
+                if (provisional && !chosen) setPendingEnter(q);
+                else select(shown[activeIndex]);
               }
             }}
           />
@@ -256,6 +301,12 @@ export function DocsSearchPalette({ open, onClose }: { open: boolean; onClose: (
             Esc
           </button>
         </div>
+        {degraded && (
+          <p className="docs-search-note" role="status">
+            Full-text search did not answer, so these are page titles only.
+          </p>
+        )}
+        {shown.length === 0 && <p className="docs-search-empty">No pages match &ldquo;{q}&rdquo;.</p>}
         <div
           ref={listRef}
           id="docs-search-results"
@@ -265,40 +316,31 @@ export function DocsSearchPalette({ open, onClose }: { open: boolean; onClose: (
           data-docs-search-client={searchClient ? 'on' : 'off'}
           data-docs-search-source={fromHeadband ? 'headband' : 'titles'}
         >
-          {degraded && (
-            <p className="docs-search-note" role="status">
-              Full-text search did not answer, so these are page titles only.
-            </p>
-          )}
-          {shown.length === 0 ? (
-            <p className="docs-search-empty">No pages match &ldquo;{q}&rdquo;.</p>
-          ) : (
-            shown.map((r, i) => (
-              <div
-                key={r.key}
-                id={`docs-search-option-${i}`}
-                data-index={i}
-                role="option"
-                aria-selected={i === activeIndex}
-                tabIndex={-1}
-                className={`docs-search-option${i === activeIndex ? ' active' : ''}`}
-                onMouseMove={() => {
-                  if (i !== activeIndex) moveTo(i);
-                }}
-                onClick={() => select(r)}
-              >
-                <span className="docs-search-option-title">
-                  {fromHeadband && r.titleParts ? <Parts parts={r.titleParts} /> : <Highlight text={r.title} query={q} />}
+          {shown.map((r, i) => (
+            <div
+              key={r.key}
+              id={`docs-search-option-${i}`}
+              data-index={i}
+              role="option"
+              aria-selected={i === activeIndex}
+              tabIndex={-1}
+              className={`docs-search-option${i === activeIndex ? ' active' : ''}`}
+              onMouseMove={() => {
+                if (i !== activeIndex) moveTo(i);
+              }}
+              onClick={() => select(r)}
+            >
+              <span className="docs-search-option-title">
+                {fromHeadband && r.titleParts ? <Parts parts={r.titleParts} /> : <Highlight text={r.title} query={q} />}
+              </span>
+              <span className="docs-search-option-sub">{r.subtitle}</span>
+              {fromHeadband && r.snippet && (
+                <span className="docs-search-option-snippet">
+                  <Parts parts={r.snippet} />
                 </span>
-                <span className="docs-search-option-sub">{r.subtitle}</span>
-                {fromHeadband && r.snippet && (
-                  <span className="docs-search-option-snippet">
-                    <Parts parts={r.snippet} />
-                  </span>
-                )}
-              </div>
-            ))
-          )}
+              )}
+            </div>
+          ))}
         </div>
       </div>
     </div>

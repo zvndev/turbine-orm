@@ -2,9 +2,9 @@
  * Build-time only: brings the docs search index in step with the docs a build just rendered,
  * through Headband's portable API (scripts/docs-search-sync.ts runs it after `next build`).
  *
- * Order: create the index if it is missing, apply its settings, read the ids it holds, write
- * every record (a write replaces a document whole), wait for that write, then delete the ids
- * the docs no longer have. A search between steps sees the old docs or the new ones, never an
+ * Order: create the index if it is missing, read the ids it holds (and stop if a newer build
+ * wrote them), apply its settings, write every record (a write replaces a document whole), wait
+ * for that write, then delete the ids the docs no longer have. A search between steps sees the old docs or the new ones, never an
  * empty index. Every request has a timeout; any failure throws and changes nothing further.
  *
  * Two production builds can finish out of order. Every document carries the `version` of the
@@ -171,11 +171,7 @@ export async function syncDocsIndex(opts: SyncOptions, deps: SyncDeps): Promise<
     throw fail("create index", created);
   }
 
-  // 2. Settings, every time: they are in code, so the code decides them.
-  const settings = await call("PATCH", `/v1/indexes/${index}/settings`, DOCS_SEARCH_SETTINGS);
-  if (settings.status >= 300) throw fail("apply settings", settings);
-
-  // 3. The ids the index holds now, with the version that wrote each. A just-created index may
+  // 2. The ids the index holds now, with the version that wrote each. A just-created index may
   // not answer yet: it holds none.
   const existing = new Map<string, number>();
   for (let offset = 0; ; offset += READ_PAGE) {
@@ -202,6 +198,11 @@ export async function syncDocsIndex(opts: SyncOptions, deps: SyncDeps): Promise<
       skipped: `a newer build (version ${newest}) already synced; this one is ${opts.version}`,
     };
   }
+
+  // 3. Settings, every time: they are in code, so the code decides them. Only after the version
+  // check, so an older build that finishes late cannot put back its older settings.
+  const settings = await call("PATCH", `/v1/indexes/${index}/settings`, DOCS_SEARCH_SETTINGS);
+  if (settings.status >= 300) throw fail("apply settings", settings);
 
   // 4. Every record, then wait for the engine to take the last write.
   const docs = opts.records.map((r) => ({ ...r, version: opts.version }));

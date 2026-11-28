@@ -169,15 +169,15 @@ describe("syncDocsIndex", () => {
     expect(result).toEqual({ written: 2, deleted: 1 });
     expect(hb.calls.map((c) => `${c.method} ${c.url.replace("https://hb.test", "")}`)).toEqual([
       "POST /v1/indexes",
-      "PATCH /v1/indexes/turbine-docs/settings",
       "GET /v1/documents?index=turbine-docs&limit=1000&offset=0&fields=id,version",
+      "PATCH /v1/indexes/turbine-docs/settings",
       "POST /v1/documents?index=turbine-docs&primaryKey=id",
       "GET /v1/tasks/7?index=turbine-docs",
       "GET /v1/tasks/7?index=turbine-docs",
       "DELETE /v1/documents?index=turbine-docs",
     ]);
     expect(hb.calls[0].body).toEqual({ uid: "turbine-docs", primaryKey: "id" });
-    expect(hb.calls[1].body).toEqual(DOCS_SEARCH_SETTINGS);
+    expect(hb.calls[2].body).toEqual(DOCS_SEARCH_SETTINGS);
     // Every document carries this build's version.
     expect(hb.calls[3].body).toEqual(RECORDS.map((r) => ({ ...r, version: VERSION })));
     expect(hb.calls[6].body).toEqual({ ids: ["old-page"] });
@@ -219,7 +219,6 @@ describe("syncDocsIndex", () => {
   it("writes nothing when a newer build already synced", async () => {
     const hb = fakeHeadband([
       ["POST /v1/indexes", 409, { code: "index_already_exists" }],
-      ["PATCH /v1/indexes/turbine-docs/settings", 202, {}],
       [
         "GET /v1/documents",
         200,
@@ -241,6 +240,8 @@ describe("syncDocsIndex", () => {
       false
     );
     expect(hb.calls.some((c) => c.method === "DELETE")).toBe(false);
+    // Nor its settings: an older build never puts back older settings.
+    expect(hb.calls.some((c) => c.method === "PATCH")).toBe(false);
   });
 
   it("never deletes a document a newer build wrote meanwhile", async () => {
