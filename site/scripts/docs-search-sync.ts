@@ -7,8 +7,12 @@
  *
  * It syncs only on a Vercel production build with TURBINE_DOCS_ADMIN_KEY set (a branch admin
  * key of the docs search project, production env only), or when DOCS_SEARCH_SYNC=1 asks for it.
- * Every other build skips it with one line. A sync that fails warns and never fails the build:
- * the live index then keeps the docs it had, and the search box still works.
+ * A sync that fails warns and never fails the build: the live index then keeps the docs it had,
+ * and the search box still works.
+ *
+ * A Vercel preview build builds the records as a check and writes nothing. Records that do not
+ * look whole fail the preview, so a layout change that would empty the search shows on its pull
+ * request, before production. Every other build skips it with one line.
  *
  * Plain Node with type stripping (Node 22.18 or later), so the build needs no TypeScript runner:
  *
@@ -29,8 +33,10 @@ const SERVER_DIR = path.join(process.cwd(), '.next', 'server');
 const OVERALL_TIMEOUT_MS = 120_000;
 
 const args = process.argv.slice(2);
-const dryRun = args.includes('--dry-run');
-const strict = args.includes('--strict');
+/** A preview's check is a dry run that fails its build. Production never fails for the sync. */
+const previewCheck = process.env.VERCEL_ENV === 'preview';
+const dryRun = args.includes('--dry-run') || previewCheck;
+const strict = args.includes('--strict') || previewCheck;
 const outAt = args.indexOf('--out');
 const outFile = outAt >= 0 ? args[outAt + 1] : undefined;
 
