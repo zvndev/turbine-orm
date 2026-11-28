@@ -23,6 +23,16 @@ const prettyCodeOptions = {
   defaultLang: { block: 'ts' },
 };
 
+// Next inlines every NEXT_PUBLIC_ value into the browser bundle, so a key there is public. Only a
+// Headband search key belongs in the docs search one; anything else (an admin key pasted into the
+// wrong variable) stops the build before it can ship.
+const docsSearchKey = process.env.NEXT_PUBLIC_TURBINE_DOCS_SEARCH_KEY?.trim();
+if (docsSearchKey && !/^hb_src_\S+$/.test(docsSearchKey)) {
+  throw new Error(
+    'NEXT_PUBLIC_TURBINE_DOCS_SEARCH_KEY is not a Headband search key (hb_src_...). It would be public in the docs bundle, so the build stops.',
+  );
+}
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   pageExtensions: ['ts', 'tsx', 'js', 'jsx', 'md', 'mdx'],

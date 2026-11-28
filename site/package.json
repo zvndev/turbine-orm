@@ -2,16 +2,22 @@
   "name": "turbine-orm-site",
   "version": "0.1.0",
   "private": true,
+  "engines": {
+    "node": ">=22.18 <25"
+  },
   "description": "Documentation site for turbine-orm (turbineorm.dev)",
   "scripts": {
     "predev": "node scripts/gen-version.mjs && node scripts/gen-changelog.mjs",
     "dev": "next dev",
-    "prebuild": "node scripts/gen-version.mjs && node scripts/gen-changelog.mjs",
-    "build": "next build",
+    "prebuild": "node scripts/gen-version.mjs && node scripts/gen-changelog.mjs && npm test",
+    "build": "next build && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/docs-search-sync.ts",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test 'test/**/*.test.ts'",
+    "docs-search:dry-run": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/docs-search-sync.ts --dry-run --strict"
   },
   "dependencies": {
+    "@headband/react": "^0.4.0",
     "@mdx-js/loader": "^3.0.1",
     "@mdx-js/react": "^3.0.1",
     "@next/mdx": "^16.2.10",
@@ -31,6 +37,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@types/three": "0.186.0",
+    "htmlparser2": "^12.0.0",
     "postcss": "^8.5.28",
     "tailwindcss": "^4.3.3",
     "typescript": "^5.6.3"
