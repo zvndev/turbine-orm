@@ -2341,3 +2341,142 @@ code {
     display: none;
   }
 }
+
+/* ── Docs search (components/DocsSearch.tsx) ───────────────────────────── */
+.docs-search-btn {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 0.6rem 0 0.7rem;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  cursor: pointer;
+  transition: border-color 120ms ease, color 120ms ease;
+}
+.docs-search-btn:hover {
+  color: var(--text-secondary);
+  border-color: var(--border-accent);
+}
+.docs-search-btn-label {
+  flex: 1;
+  text-align: left;
+}
+.docs-search-btn-compact {
+  width: 40px;
+  min-height: 40px;
+  justify-content: center;
+  padding: 0;
+  color: var(--text-primary);
+}
+.docs-search-kbd,
+.docs-search-close {
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: 1px 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg-secondary);
+}
+.docs-search-close {
+  cursor: pointer;
+}
+.docs-topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.docs-search-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 12vh 16px 16px;
+}
+.docs-search-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.6);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+.docs-search-panel {
+  position: relative;
+  width: 100%;
+  max-width: 36rem;
+  overflow: hidden;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+}
+.docs-search-input-row {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.75rem 0.9rem;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border);
+}
+.docs-search-input-row input {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.95rem;
+  color: var(--text-primary);
+  background: transparent;
+  border: 0;
+  outline: none;
+}
+.docs-search-input-row input::placeholder {
+  color: var(--text-muted);
+}
+.docs-search-results {
+  max-height: min(55vh, 28rem);
+  overflow-y: auto;
+  padding: 0.4rem;
+}
+.docs-search-option {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  padding: 0.5rem 0.65rem;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.docs-search-option.active {
+  background: rgba(111, 155, 247, 0.12);
+}
+.docs-search-option-title {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.docs-search-option-sub {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+.docs-search-option-snippet {
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+.docs-search-option mark {
+  color: var(--accent-light);
+  background: var(--accent-glow);
+  border-radius: 2px;
+}
+.docs-search-note,
+.docs-search-empty {
+  margin: 0;
+  padding: 0.5rem 0.65rem;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
