@@ -1394,6 +1394,10 @@ export async function executeNestedUpdate(
   // row or a lock conflict leaves nothing to undo. With `optimisticLock` the
   // versioned UPDATE runs even when `data` has only relation writes: it is the
   // version check, and a relation-only write changes the row's version too.
+  // Every relation operation below is scoped to the row this UPDATE returns,
+  // so when `data` changes the parent's key the nested writes use the NEW key
+  // (src/test/nested-write-key-change.test.ts pins it on SQLite, PowDB,
+  // PostgreSQL and MySQL).
   let parentRow: Record<string, unknown>;
   if (optimisticLock || Object.keys(scalars).length > 0) {
     parentRow = (await ctx.tx
