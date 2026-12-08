@@ -31,10 +31,13 @@
  * relations exercise the client-side slice and nothing else, and the pushdown
  * went out changing which rows a DEFAULT-strategy query returned. The PG arm
  * (gated on DATABASE_URL, read-only against the seeded fixture) therefore
- * generates limited relations with and WITHOUT a total order, and asserts the
- * property the sqlite arm cannot express: a relation whose ordering leaves
- * ties is never rewritten, because with ties the two plans are each free to
- * keep different rows. See `partitionOrderBy` in query/batched-loader.ts.
+ * generates limited relations with and WITHOUT a total order as written. A
+ * written order that leaves ties used to be the class the pushdown declined,
+ * because the two plans were each free to keep different tied rows; since
+ * `pageTiebreakOrderBy` (query/relation-names.ts) appends the primary key to
+ * every paged relation before either plan reads it, both plans keep the same
+ * rows, so the arm now requires EQUAL rows for those cases too, and requires
+ * that some of them were pushed down.
  *
  * ...AND A THIRD AND FOURTH ARM ON THE JSON WIRE ENCODING, which is a second
  * axis of exactly the same kind. `jsonEncoding` decides whether a relation row
@@ -666,9 +669,9 @@ function pgWhere(rng: () => number, model: PgModel): Record<string, unknown> {
 }
 
 /**
- * A relation `orderBy`, plus whether it TOTALLY orders the target. `total`
- * cases append the primary key; the rest deliberately stop at a column that
- * can repeat, which is the class the pushdown must decline.
+ * A relation `orderBy`, plus whether it TOTALLY orders the target as written.
+ * `total` cases append the primary key; the rest deliberately stop at a column
+ * that can repeat, which the normalizer must tie-break for both plans alike.
  */
 function pgOrderBy(rng: () => number, model: PgModel, total: boolean): Array<Record<string, unknown>> {
   const orderBy: Array<Record<string, unknown>> = [];
@@ -686,9 +689,9 @@ function pgOrderBy(rng: () => number, model: PgModel, total: boolean): Array<Rec
 interface PgCase {
   table: string;
   args: Record<string, unknown>;
-  /** Limited relations whose ordering is total, so the pushdown MAY rewrite them. */
+  /** Limited relations whose ordering is total as written. */
   eligible: number;
-  /** Limited relations whose ordering is not total, so it must not. */
+  /** Limited relations whose written ordering can tie; the normalizer appends the primary key. */
   ineligible: number;
 }
 
@@ -710,7 +713,7 @@ function pgWith(
     const options: Record<string, unknown> = {};
     if (chance(rng, 0.3)) options.where = pgWhere(rng, target);
     // 55% limited, and of those roughly half are deliberately NOT totally
-    // ordered: that is the population the pushdown has to refuse.
+    // ordered as written: the population the tiebreaker exists for.
     const limited = chance(rng, 0.55);
     const total = !limited || chance(rng, 0.5);
     if (limited) {
@@ -796,6 +799,7 @@ describe('strategy differential fuzz on PostgreSQL (the per-parent limit pushdow
       let eligibleCases = 0;
       let ineligibleCases = 0;
       let wrappersSeen = 0;
+      let tiedPushedDown = 0;
       for (let i = 0; i < PG_CASES_PER_SEED; i++) {
         const testCase = pgCase(rng);
         const repro = () => `seed=${seed} case=${i} table=${testCase.table}\nargs=${JSON.stringify(testCase.args)}`;
@@ -813,25 +817,22 @@ describe('strategy differential fuzz on PostgreSQL (the per-parent limit pushdow
             assert.equal(join.code, other.code, `join and ${strategy} threw different codes: ${repro()}`);
           }
 
-          // 2. THE ELIGIBILITY INVARIANT. One statement per limited relation
-          // node at most (a chunked follow-up would add more, but the fixture
-          // is far below MAX_RELATION_KEYS), so the count of rewritten
-          // statements can never exceed the number of TOTALLY ORDERED limited
-          // relations. Any excess is a relation whose ordering leaves ties
-          // being rewritten, which is exactly the shape that made the two
-          // plans return different children.
+          // 2. ONE WRAPPER PER LIMITED RELATION AT MOST. Every limited relation
+          // is totally ordered by the time either plan reads it (the written
+          // order, or the written order plus the primary key), so each may be
+          // rewritten, once: the fixture is far below MAX_RELATION_KEYS, so a
+          // chunked follow-up cannot add a second statement.
+          const limited = testCase.eligible + testCase.ineligible;
           assert.ok(
-            wrappers.length <= testCase.eligible,
-            `${strategy} rewrote ${wrappers.length} follow-up(s) but only ${testCase.eligible} relation(s) are ` +
-              `totally ordered (${testCase.ineligible} are not): ${repro()}\n${wrappers.join('\n')}`,
+            wrappers.length <= limited,
+            `${strategy} rewrote ${wrappers.length} follow-up(s) for ${limited} limited relation(s): ${repro()}\n${wrappers.join('\n')}`,
           );
+          if (testCase.ineligible > 0 && wrappers.length > testCase.eligible) tiedPushedDown += 1;
 
-          // 3. RESULT EQUALITY, but only where the answer is determined: with
-          // an ineligible limited relation in the tree, WHICH children the
-          // limit keeps is not forced on EITHER plan, so a mismatch there
-          // would be noise rather than a defect. Assertion 2 is what covers
-          // that half of the domain.
-          if (join.ok && other.ok && testCase.ineligible === 0) {
+          // 3. RESULT EQUALITY, for every case. A written order with ties used
+          // to be excluded here, because each plan kept its own tied rows; the
+          // primary-key tiebreaker makes the page the same rows on both.
+          if (join.ok && other.ok) {
             assert.deepEqual(other.rows, join.rows, `result mismatch join vs ${strategy}: ${repro()}`);
           }
         }
@@ -840,7 +841,8 @@ describe('strategy differential fuzz on PostgreSQL (the per-parent limit pushdow
       }
       // Vacuity guards, in the style of the sqlite arm: both halves of the
       // eligibility rule must actually have been exercised.
-      assert.ok(ineligibleCases > 0, `seed ${seed}: no case carried a non-total limited relation; assertion 2 is idle`);
+      assert.ok(ineligibleCases > 0, `seed ${seed}: no case carried a limited relation whose written order can tie`);
+      assert.ok(tiedPushedDown > 0, `seed ${seed}: no tie-broken relation was pushed down; the tiebreaker is idle`);
       assert.ok(eligibleCases > 0, `seed ${seed}: no case carried a totally-ordered limited relation`);
       assert.ok(wrappersSeen > 0, `seed ${seed}: the pushdown never engaged; the arm proves nothing about it`);
     });

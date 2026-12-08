@@ -518,7 +518,17 @@ export default [
     // pagination dialect-hook dispatch). These are tiny and engine-neutral, but
     // the edge bundle includes the query builder, so the budget gets a small bump.
     path: 'dist/serverless.js',
-    limit: '121 kB',
+    limit: '122 kB',
+    // RAISED 2026-12-08, 121 -> 122 kB, a recorded decision, with the claim
+    // (README.md and the serverless / batadb / neon docs pages). The paged
+    // relation tiebreak (query/relation-names.ts `pageTiebreakOrderBy`, plus
+    // the loader's case-insensitive direction read) lives in the shared query
+    // graph: 120713 -> 121068 B (+355); main 155586 -> 155903 B (+317), still under 156 kB. It is what lets the batched loader bound a
+    // paged relation per parent in the database instead of fetching every
+    // child, and makes the join and batched plans page the same rows, so the
+    // bytes buy a correctness property, not a convenience. A tighter rewrite
+    // of the new code measured 57 B smaller and was still 11 B over, so the
+    // clearer version was kept.
     // RAISED 2026-11-18, 120 -> 121 kB, with the claim (README.md and the
     // serverless / batadb / neon docs pages). Prisma-compat parity (shared
     // client graph: nested-write defaults, URL

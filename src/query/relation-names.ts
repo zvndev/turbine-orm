@@ -43,10 +43,10 @@
  */
 
 import { ValidationError } from '../errors.js';
-import { normalizePagination, resolveRelation, resolveRelationDef } from '../query-utils.js';
+import { normalizePagination, resolveColumnName, resolveRelation, resolveRelationDef } from '../query-utils.js';
 import type { SchemaMetadata, TableMetadata } from '../schema.js';
 import { assertCursorPredicateOption, refuseTupleCursor } from './cursor-tuple.js';
-import { isEmptyOrderBy } from './filters.js';
+import { isEmptyOrderBy, isOrderBySpec, isVectorOrderBy, orderByEntries, totallyOrdered } from './filters.js';
 import type { WithClause, WithCount, WithOptions, WithOrderByObject } from './types.js';
 
 /** Depth cap mirroring the builder's own, so a cyclic `with` cannot spin here. */
@@ -214,6 +214,9 @@ export function applyStableRelationOrderTo(
  * single row or `null`, so there is nothing to skip past, and silently
  * returning the row anyway would ignore what the caller wrote.
  *
+ * A paged to-many relation (`limit` or `offset`) is also given a total order
+ * here: see {@link pageTiebreakOrderBy}.
+ *
  * Returns the input by reference when nothing changed.
  */
 export function normalizeWithPagination(
@@ -242,14 +245,121 @@ export function normalizeWithPagination(
           'a to-one relation is a single row or null. Remove it, or page the relation from its own table.',
       );
     }
-    const nested = (folded as WithOptions).with as WithClause | undefined;
+    const paged = folded as WithOptions;
+    let ordered: unknown = folded;
+    if (
+      (rel.def.type === 'hasMany' || rel.def.type === 'manyToMany') &&
+      (paged.limit !== undefined || offset !== undefined)
+    ) {
+      const orderBy = pageTiebreakOrderBy(schema.tables[rel.def.to], paged.orderBy, schema.enums);
+      if (orderBy !== undefined) ordered = { ...paged, orderBy };
+    }
+    const nested = (ordered as WithOptions).with as WithClause | undefined;
     const nextNested = nested ? normalizeWithPagination(schema, rel.def.to, nested, depth + 1) : nested;
-    let next: unknown = folded;
-    if (nextNested !== nested) next = { ...(folded as WithOptions), with: nextNested };
+    let next: unknown = ordered;
+    if (nextNested !== nested) next = { ...(ordered as WithOptions), with: nextNested };
     if (next !== spec) {
       out ??= { ...withClause };
       out[key] = next;
     }
   }
   return (out as WithClause | undefined) ?? withClause;
+}
+
+/**
+ * The order a PAGED to-many relation is read in when the caller's `orderBy`
+ * can leave two rows tied: the caller's terms, verbatim, then each column of
+ * the target's tiebreak key they do not name, ascending. The key is the
+ * primary key, else the first unique key whose columns are all NOT NULL,
+ * skipping a key with an enum or numeric/decimal column: PowDB stores those as
+ * text and refuses to order them (E017), and this order is shared by every
+ * engine. `undefined` when nothing needs adding.
+ *
+ * Without it, "the first N children" is not a defined set, and the two
+ * relation plans each pick their own: the join plan's per-parent
+ * `ORDER BY ... LIMIT n` keeps whichever tied rows the server reaches first,
+ * and the batched loader fetched EVERY child and kept the first N in its own
+ * result order. Because `'auto'` routes a relation to one plan or the other on
+ * index coverage, the rows a query returned could change when an index was
+ * added. Worse for memory, the loader could only bound a page in the database
+ * (`ROW_NUMBER() OVER (PARTITION BY ...)`) when the order was total, so
+ * `take: 20, orderBy: { createdAt: 'desc' }` loaded every child of every
+ * parent. Adding the tiebreaker here, once, before the fingerprint and either
+ * plan read the tree, makes the page the same rows on both plans and lets the
+ * loader push the limit down. Ties are unspecified in SQL, so this narrows an
+ * unspecified choice; it never reorders rows the caller's terms distinguish.
+ *
+ * A term that is not a plain column direction (a relation `_count`, a JSON
+ * path, a to-one relation's field) can tie as well, so it is kept and the key
+ * still follows it. Left alone: an order that is already total (see
+ * {@link totallyOrdered}), a table with no usable key, a vector distance
+ * (a nearest-neighbour index scan serves `ORDER BY <distance>` alone, and a
+ * second key turns it into a full sort), and a shape the builder refuses (a
+ * misspelled field, an `orderBy` that is a string), so that refusal is still
+ * raised by the builder, in context. An array element that is not an object
+ * is dropped, exactly as the builder drops it.
+ */
+export function pageTiebreakOrderBy(
+  meta: TableMetadata | undefined,
+  orderBy: unknown,
+  enums?: Readonly<Record<string, readonly string[]>>,
+): WithOrderByObject[] | undefined {
+  if (!meta) return undefined;
+  const key = tiebreakKey(meta, enums);
+  if (key === undefined) return undefined;
+  const written = orderByEntries(orderBy);
+  // Neither an order nor "no order" (a string, a number): the builder refuses it by name.
+  if (written.length === 0 && !Array.isArray(orderBy) && !isEmptyOrderBy(orderBy)) return undefined;
+  const columns: string[] = [];
+  const terms: WithOrderByObject[] = [];
+  for (const [field, value] of written) {
+    if (value === undefined) continue;
+    if (isPlainDirection(value)) {
+      const column = resolveColumnName(meta, field);
+      if (column === undefined) return undefined;
+      columns.push(column);
+    } else if (isVectorOrderBy(value)) {
+      return undefined;
+    }
+    terms.push({ [field]: value } as WithOrderByObject);
+  }
+  if (totallyOrdered(meta, columns)) return undefined;
+  const missing = key.filter((column) => !columns.includes(column));
+  if (missing.length === 0) return undefined;
+  for (const column of missing) {
+    terms.push({ [meta.reverseColumnMap[column] ?? column]: 'asc' } as WithOrderByObject);
+  }
+  return terms;
+}
+
+/**
+ * A term the builder compiles as a plain sort on its column: a direction in any
+ * case, or any object carrying `sort` (the builder's own test, `isOrderBySpec`,
+ * which reads `sort` / `nulls` and ignores other keys). Reading it more
+ * narrowly here would append the key after a term that already sorts on it.
+ */
+function isPlainDirection(value: unknown): boolean {
+  if (typeof value === 'string') return value.toLowerCase() === 'asc' || value.toLowerCase() === 'desc';
+  return isOrderBySpec(value);
+}
+
+/**
+ * The primary key, else the first unique key whose columns are all NOT NULL,
+ * passing over a key that has a column some engine cannot order.
+ */
+function tiebreakKey(
+  meta: TableMetadata,
+  enums: Readonly<Record<string, readonly string[]>> | undefined,
+): readonly string[] | undefined {
+  const column = (name: string) => meta.columns.find((c) => c.name === name);
+  const orderable = (name: string): boolean => {
+    const c = column(name);
+    if (!c) return false;
+    const type = c.dialectType ?? c.pgType ?? '';
+    if (enums && Object.hasOwn(enums, type)) return false;
+    return !/numeric|decimal|money/i.test(type);
+  };
+  const notNull = (name: string): boolean => column(name)?.nullable === false;
+  const candidates = [meta.primaryKey, ...(meta.uniqueColumns ?? []).filter((k) => k.every(notNull))];
+  return candidates.find((k) => k.length > 0 && k.every(orderable));
 }

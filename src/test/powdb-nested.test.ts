@@ -236,7 +236,7 @@ describe('powdb nested projections: emission', () => {
     assert.match(powql, /^app_user as t0 filter t0\.id = \$1 \{ /);
     assert.match(
       powql,
-      /posts: post as t1 filter t1\.author_id = t0\.id and \(t1\.views > \$2\) order t1\.views desc limit \$3 offset \$4 \{/,
+      /posts: post as t1 filter t1\.author_id = t0\.id and \(t1\.views > \$2\) order t1\.views desc, t1\.id asc limit \$3 offset \$4 \{/,
     );
     assert.deepEqual(params, ['u1', 10, 3, 1]);
   });

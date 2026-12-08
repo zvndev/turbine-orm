@@ -132,7 +132,10 @@ describe('turbine-orm/mssql, dialect conformance (no Postgres leakage)', () => {
 
   it('ordered+limited to-many uses OFFSET/FETCH inside the FOR JSON subquery', () => {
     const d = q().buildFindMany({ with: { posts: { orderBy: { title: 'asc' }, limit: 3 } } });
-    assert.match(d.sql, /ORDER BY t0\.\[title\] ASC OFFSET 0 ROWS FETCH NEXT @p\d ROWS ONLY FOR JSON PATH/);
+    assert.match(
+      d.sql,
+      /ORDER BY t0\.\[title\] ASC, t0\.\[id\] ASC OFFSET 0 ROWS FETCH NEXT @p\d ROWS ONLY FOR JSON PATH/,
+    );
     assert.deepEqual(d.params, [3]);
     assert.doesNotMatch(d.sql, FORBIDDEN);
   });
