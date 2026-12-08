@@ -461,8 +461,17 @@ describe('pageTiebreakOrderBy', () => {
       { comments: { _count: 'desc' } },
       { id: 'asc' },
     ]);
-    assert.deepEqual(pageTiebreakOrderBy(postsTable(), [{ meta: { path: ['a'], sort: 'asc' } }]), [
-      { meta: { path: ['a'], sort: 'asc' } },
+    assert.deepEqual(pageTiebreakOrderBy(postsTable(), [{ meta: { path: ['a'], direction: 'desc' } }]), [
+      { meta: { path: ['a'], direction: 'desc' } },
+      { id: 'asc' },
+    ]);
+  });
+
+  it('reads any object with `sort` as a sort on its column, as the builder does, so the key is never doubled', () => {
+    // SQL Server refuses a column listed twice in ORDER BY (error 169).
+    assert.equal(pageTiebreakOrderBy(postsTable(), { id: { sort: 'asc', path: ['a'] } }), undefined);
+    assert.deepEqual(pageTiebreakOrderBy(postsTable(), { rank: { sort: 'desc', extra: 1 } }), [
+      { rank: { sort: 'desc', extra: 1 } },
       { id: 'asc' },
     ]);
   });
@@ -481,9 +490,28 @@ describe('pageTiebreakOrderBy', () => {
     assert.equal(pageTiebreakOrderBy(meta, { rank: 'desc' }), undefined);
   });
 
+  it('drops an array element that is not an object, as the builder does, and still appends the key', () => {
+    // `[sortTerm, cond && { ... }]` with `cond` false: the builder ignores the `false`.
+    assert.deepEqual(pageTiebreakOrderBy(postsTable(), [{ rank: 'desc' }, false]), [{ rank: 'desc' }, { id: 'asc' }]);
+    assert.deepEqual(pageTiebreakOrderBy(postsTable(), [{ rank: 'desc' }, null]), [{ rank: 'desc' }, { id: 'asc' }]);
+  });
+
+  it('passes over a key with a column PowDB cannot order (an enum, a numeric), since the order is shared', () => {
+    const numericPk = postsTable();
+    numericPk.columns.find((c) => c.name === 'id')!.pgType = 'numeric';
+    assert.deepEqual(pageTiebreakOrderBy(numericPk, { rank: 'desc' }), [{ rank: 'desc' }, { slug: 'asc' }]);
+    const enumPk = postsTable();
+    enumPk.columns.find((c) => c.name === 'id')!.pgType = 'post_kind';
+    assert.deepEqual(pageTiebreakOrderBy(enumPk, { rank: 'desc' }, { post_kind: ['a', 'b'] }), [
+      { rank: 'desc' },
+      { slug: 'asc' },
+    ]);
+    // Without the enum declared, the same type name is an ordinary column.
+    assert.deepEqual(pageTiebreakOrderBy(enumPk, { rank: 'desc' }), [{ rank: 'desc' }, { id: 'asc' }]);
+  });
+
   it('leaves a shape the builder refuses for the builder to refuse', () => {
     assert.equal(pageTiebreakOrderBy(postsTable(), 'asc'), undefined);
-    assert.equal(pageTiebreakOrderBy(postsTable(), [{ rank: 'desc' }, 'id']), undefined);
     assert.equal(pageTiebreakOrderBy(postsTable(), { titel: 'asc' }), undefined);
   });
 });
