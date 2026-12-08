@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import { TurbineErrorCode } from '../errors.js';
 
@@ -209,9 +209,17 @@ function largest(counts: Map<string, number>, where: (rel: string) => boolean): 
  * being checked without anyone deciding it should.
  */
 function splitNoteFiles(): string[] {
-  const nested = readdirSync(new URL('src/', root), { recursive: true, withFileTypes: true })
-    .filter((e) => e.isFile() && e.name === 'CLAUDE.md')
-    .map((e) => `${e.parentPath.slice(new URL('.', root).pathname.length).replace(/\/$/, '')}/CLAUDE.md`);
+  // One level of src/ is deliberate: that is where the split put them. Not a
+  // recursive readdir, whose `Dirent.parentPath` needs Node 20.12 and whose
+  // filesystem path does not slice cleanly against a percent-encoded URL.
+  const nested = [
+    '',
+    ...readdirSync(new URL('src/', root), { withFileTypes: true })
+      .filter((e) => e.isDirectory())
+      .map((e) => `${e.name}/`),
+  ]
+    .map((dir) => `src/${dir}CLAUDE.md`)
+    .filter((file) => existsSync(new URL(file, root)));
   const architecture = readdirSync(new URL('docs/architecture/', root))
     .filter((f) => f.endsWith('.md'))
     .map((f) => `docs/architecture/${f}`);

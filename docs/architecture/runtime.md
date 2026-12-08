@@ -8,7 +8,7 @@ src/
                       (0.90.1). client.ts calls `registerTransactionClient` once at module
                       evaluation; query/builder.ts and powql.ts read `transactionClientFor(...)`
                       before checking out a connection. Replaced their dynamic imports of
-                      client.ts (see the "Don't import client.ts" rule at the end of this file).
+                      client.ts (see the "Don't import client.ts" rule at the end of the root CLAUDE.md).
 
   connection-url.ts, Zero-import leaf (0.71) owning everything that reads or rewrites a
                       CONNECTION STRING. Three jobs. (1) `detectPooler(connectionString,
@@ -243,7 +243,7 @@ src/
                       (0.90; both read `dialect.name === 'postgresql'` before), deliberately
                       NOT `buildJsonArray` being present: every engine spreads
                       `postgresDialect`, so a presence test hands them all positional (THE
-                      INHERITANCE TRAP, see dialect.ts). `buildSelectWithRelations` refuses
+                      INHERITANCE TRAP, see dialect.ts in docs/architecture/engines.md). `buildSelectWithRelations` refuses
                       positional with E017 on that same key, so the default can never select
                       an encoding the builder then refuses; a second question for either
                       would be a second authority, free to drift. The `fm:` and `fu:` cache keys carry a
@@ -324,7 +324,7 @@ src/
                       with `max_prepared_statements` above 0). `TimeoutError.outcome` is
                       `'not-executed'` (never sent, or the server confirmed the cancel:
                       safe to retry) or `'unknown'` (the default, the only answer never
-                      wrong); see the timeout note under builder.ts. 25P02 (in failed
+                      wrong); see the timeout note under builder.ts in src/query/CLAUDE.md. 25P02 (in failed
                       transaction) maps to `TransactionRolledBackError` (E019) as a fallback;
                       25P03 (idle_in_transaction_session_timeout, which a cursor stream sets
                       transaction-locally, see query/stream-idle.ts) is `ConnectionError` (E004);
