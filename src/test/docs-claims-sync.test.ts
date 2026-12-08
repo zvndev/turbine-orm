@@ -201,8 +201,28 @@ function largest(counts: Map<string, number>, where: (rel: string) => boolean): 
   return best[0];
 }
 
+/**
+ * The files CLAUDE.md's per-module notes were split into: a `CLAUDE.md` in a
+ * directory under src/ (Claude Code loads it on reading a file there) and every
+ * page under docs/architecture/. A claim checked against "CLAUDE.md" is checked
+ * against all of them, or a sentence that moved out of the root would stop
+ * being checked without anyone deciding it should.
+ */
+function splitNoteFiles(): string[] {
+  const nested = readdirSync(new URL('src/', root), { recursive: true, withFileTypes: true })
+    .filter((e) => e.isFile() && e.name === 'CLAUDE.md')
+    .map((e) => `${e.parentPath.slice(new URL('.', root).pathname.length).replace(/\/$/, '')}/CLAUDE.md`);
+  const architecture = readdirSync(new URL('docs/architecture/', root))
+    .filter((f) => f.endsWith('.md'))
+    .map((f) => `docs/architecture/${f}`);
+  return [...nested, ...architecture].sort();
+}
+
 describe('CLAUDE.md claims match their source of truth', () => {
   const claude = read('CLAUDE.md');
+  const splitNotes = splitNoteFiles();
+  /** The root CLAUDE.md and every file its notes were split into, for document-wide scans. */
+  const allNotes = [claude, ...splitNotes.map(read)].join('\n\n');
   const pkg = JSON.parse(read('package.json')) as {
     scripts: Record<string, string>;
     'lint-staged': Record<string, string | string[]>;
@@ -301,13 +321,13 @@ describe('CLAUDE.md claims match their source of truth', () => {
   it('a "largest file" superlative names the file that actually is', () => {
     const counts = sourceLineCounts();
     const sentenceAround = (index: number): string => {
-      const from = claude.lastIndexOf('. ', index) + 1;
-      const to = claude.indexOf('.', index);
-      return claude.slice(from === 0 ? 0 : from, to === -1 ? undefined : to);
+      const from = allNotes.lastIndexOf('. ', index) + 1;
+      const to = allNotes.indexOf('.', index);
+      return allNotes.slice(from === 0 ? 0 : from, to === -1 ? undefined : to);
     };
 
     const inRepo = largest(counts, () => true);
-    for (const m of claude.matchAll(/largest file in the repo/g)) {
+    for (const m of allNotes.matchAll(/largest file in the repo/g)) {
       const sentence = sentenceAround(m.index);
       assert.ok(
         sentence.includes(`\`${inRepo}\``) || sentence.includes(`\`src/${inRepo}\``),
@@ -318,7 +338,7 @@ describe('CLAUDE.md claims match their source of truth', () => {
     // The claim CLAUDE.md does make, and the one this test would pass vacuously
     // without: the NUL-byte rule says which file under src/query/ is largest.
     const inQuery = largest(counts, (rel) => rel.startsWith('query/'));
-    const claims = [...claude.matchAll(/largest file under `src\/query\/`/g)];
+    const claims = [...allNotes.matchAll(/largest file under `src\/query\/`/g)];
     assert.ok(
       claims.length > 0,
       'CLAUDE.md must still state which file is the largest under src/query/ (the NUL-byte rule)',
@@ -339,9 +359,45 @@ describe('CLAUDE.md claims match their source of truth', () => {
       'the release rule at the top of CLAUDE.md is the anchor',
     );
     assert.doesNotMatch(
-      claude,
+      allNotes,
       /`npm publish` \+ `vercel --prod`|vercel --prod/,
       'CLAUDE.md still describes the release as a local `npm publish` plus `vercel --prod`; the tag publishes and the site deploys from main',
+    );
+  });
+
+  it('the module-notes index names every file the notes were split into, and each one it names exists', () => {
+    const at = claude.indexOf('**Where the module notes live.**');
+    assert.notEqual(at, -1, 'CLAUDE.md must keep the "**Where the module notes live.**" index');
+    const table = claude.slice(at, claude.indexOf('\n## ', at));
+    const named = [...table.matchAll(/^\| [^|]+ \| `([^`]+)` \|/gm)].map((m) => m[1] as string).sort();
+    assert.ok(named.length >= 2, `the index lists ${named.length} file(s); it is parsing nothing`);
+    assert.deepEqual(
+      named,
+      splitNotes,
+      'the module-notes index in CLAUDE.md and the split files on disk disagree. A split file nobody is pointed at is never read.',
+    );
+  });
+
+  it('every module the index assigns to an area exists', () => {
+    const at = claude.indexOf('**Where the module notes live.**');
+    const table = claude.slice(at, claude.indexOf('\n## ', at));
+    const modules = [...table.matchAll(/^\|.*\| ([^|]*) \|$/gm)].flatMap((m) =>
+      [...(m[1] as string).matchAll(/`([^`]+)`/g)].map((n) => n[1] as string),
+    );
+    assert.ok(modules.length > 20, `the index lists ${modules.length} module(s); it is parsing nothing`);
+    const missing = modules.filter((name) => {
+      try {
+        readdirSync(new URL(`src/${name.replace(/\/$/, '')}`, root));
+        return false;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOTDIR') return false;
+        return true;
+      }
+    });
+    assert.deepEqual(
+      missing,
+      [],
+      `CLAUDE.md's module-notes index names modules that do not exist under src/: ${missing.join(', ')}`,
     );
   });
 
@@ -358,7 +414,7 @@ describe('CLAUDE.md claims match their source of truth', () => {
       );
     }
     assert.doesNotMatch(
-      claude,
+      allNotes,
       /still describe the old boolean form/,
       'CLAUDE.md says two JSDoc blocks still describe the old boolean `includePii`; they describe the sentinel. Delete the sentence.',
     );
