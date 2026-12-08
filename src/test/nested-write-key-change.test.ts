@@ -21,6 +21,7 @@
 
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe } from 'node:test';
@@ -31,8 +32,17 @@ import type { ReferentialAction } from '../schema.js';
 import { defineSchema } from '../schema-builder.js';
 import { schemaDefToMetadata } from '../schema-metadata.js';
 import { schemaToSQL } from '../schema-sql.js';
-import { skipGate } from './helpers.js';
-import { DatabaseSync, powdbEmbeddedAvailable, withSearchPath } from './oracle/engines/harness.js';
+import { type GatedRunners, skipGate } from './helpers.js';
+import { powdbEmbeddedAvailable, withSearchPath } from './oracle/engines/harness.js';
+
+// `node:sqlite` is a builtin only on Node >= 22.5, so probe for it rather than import it.
+const DatabaseSync: typeof import('node:sqlite').DatabaseSync | undefined = (() => {
+  try {
+    return createRequire(process.cwd())('node:sqlite').DatabaseSync;
+  } catch {
+    return undefined;
+  }
+})();
 
 // biome-ignore lint/suspicious/noExplicitAny: the cases drive tables by name, with no generated types
 type Db = any;
@@ -97,7 +107,8 @@ interface Engine {
   name: string;
   /** What the engine does with children on the old key: move them, refuse the parent's UPDATE, or leave them. */
   keys: 'cascade' | 'refuse' | 'none';
-  skip: string | false;
+  /** The engine's precondition, as `skipGate` runners. */
+  gate: GatedRunners;
   /** A fresh, seeded client. */
   open(): Promise<Db>;
   close(db: Db): Promise<void>;
@@ -111,7 +122,7 @@ function sqliteEngine(onUpdate: 'cascade' | 'no action'): Engine {
   return {
     name: `sqlite (on update ${onUpdate})`,
     keys: onUpdate === 'cascade' ? 'cascade' : 'refuse',
-    skip: DatabaseSync ? false : 'requires node:sqlite',
+    gate: skipGate(!DatabaseSync, 'requires node:sqlite (Node >= 22.5)'),
     async open() {
       const { sqliteDialect, turbineSqlite } = await import('../sqlite.js');
       const def = schemaDef(onUpdate);
@@ -138,7 +149,7 @@ function powdbEngine(available: boolean): Engine {
   return {
     name: 'powdb embedded (no foreign keys)',
     keys: 'none',
-    skip: available ? false : 'requires @zvndev/powdb-embedded (no prebuilt binary on this platform)',
+    gate: skipGate(!available, 'requires @zvndev/powdb-embedded (no prebuilt binary on this platform)'),
     async open() {
       const { powqlSchemaDDL, turbinePowDB } = await import('../powdb.js');
       const dir = mkdtempSync(join(tmpdir(), 'turbine-nwk-'));
@@ -174,7 +185,7 @@ function postgresEngine(onUpdate: 'cascade' | 'no action'): Engine {
   return {
     name: `postgres (on update ${onUpdate})`,
     keys: onUpdate === 'cascade' ? 'cascade' : 'refuse',
-    skip: DATABASE_URL ? false : 'requires DATABASE_URL',
+    gate: skipGate(!DATABASE_URL, 'requires DATABASE_URL'),
     async open() {
       const def = schemaDef(onUpdate);
       const scoped = withSearchPath(DATABASE_URL, schemaName);
@@ -219,7 +230,7 @@ function mysqlEngine(onUpdate: 'cascade' | 'no action'): Engine {
   return {
     name: `mysql (on update ${onUpdate})`,
     keys: onUpdate === 'cascade' ? 'cascade' : 'refuse',
-    skip: MYSQL_URL ? false : 'requires MYSQL_URL / MYSQL_TEST_URL pointing at a MySQL 8 server',
+    gate: skipGate(!MYSQL_URL, 'requires MYSQL_URL / MYSQL_TEST_URL pointing at a MySQL 8 server'),
     async open() {
       const { mysqlDialect, turbineMysql } = await import('../mysql.js');
       const def = schemaDef(onUpdate);
@@ -268,7 +279,7 @@ after(() => {
 
 for (const engine of ENGINES) {
   describe(`nested writes beside a primary-key change: ${engine.name}`, () => {
-    const { it } = skipGate(engine.skip !== false, engine.skip || '');
+    const { it } = engine.gate;
     let db: Db;
     /** Close the previous test's client, then open a freshly seeded one. */
     const fresh = async () => {
