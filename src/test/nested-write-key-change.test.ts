@@ -12,8 +12,9 @@
  *   - an engine with no foreign keys (PowDB) leaves them on the old key, so a
  *     nested write naming one finds no related row (E001) and the call rolls back.
  *
- * Runs on SQLite (both key actions), embedded PowDB, and PostgreSQL (both key
- * actions) when DATABASE_URL is set.
+ * Runs on SQLite (both key actions) and embedded PowDB always, on PostgreSQL
+ * (both key actions) when DATABASE_URL is set, and on MySQL (both key actions)
+ * when MYSQL_URL is set. SQL Server is not covered.
  *
  * Run: npx tsx --test src/test/nested-write-key-change.test.ts
  */
@@ -22,7 +23,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { after, before, describe } from 'node:test';
+import { after, describe } from 'node:test';
 import pg from 'pg';
 import { TurbineClient } from '../client.js';
 import { TurbineError } from '../errors.js';
@@ -37,6 +38,7 @@ import { DatabaseSync, powdbEmbeddedAvailable, withSearchPath } from './oracle/e
 type Db = any;
 
 const DATABASE_URL = process.env.DATABASE_URL ?? '';
+const MYSQL_URL = process.env.MYSQL_URL ?? process.env.MYSQL_TEST_URL ?? '';
 
 function schemaDef(onUpdate: ReferentialAction) {
   return defineSchema({
@@ -102,6 +104,8 @@ interface Engine {
 }
 
 const tempDirs: string[] = [];
+/** The `node:sqlite` handle behind a SQLite client, closed with it. */
+const RAW_HANDLE = Symbol('raw sqlite handle');
 
 function sqliteEngine(onUpdate: 'cascade' | 'no action'): Engine {
   return {
@@ -112,13 +116,20 @@ function sqliteEngine(onUpdate: 'cascade' | 'no action'): Engine {
       const { sqliteDialect, turbineSqlite } = await import('../sqlite.js');
       const def = schemaDef(onUpdate);
       const raw = new DatabaseSync!(':memory:');
-      for (const sql of schemaToSQL(def, { dialect: sqliteDialect })) raw.exec(sql);
-      const db = turbineSqlite(raw as never, schemaDefToMetadata(def), { warnOnUnlimited: false });
-      await seed(db);
-      return db;
+      try {
+        for (const sql of schemaToSQL(def, { dialect: sqliteDialect })) raw.exec(sql);
+        const db = turbineSqlite(raw as never, schemaDefToMetadata(def), { warnOnUnlimited: false });
+        await seed(db);
+        // turbineSqlite never closes a handle it was given, so the test does.
+        return Object.assign(db, { [RAW_HANDLE]: raw });
+      } catch (err) {
+        raw.close();
+        throw err;
+      }
     },
     async close(db) {
       await db.disconnect();
+      db[RAW_HANDLE]?.close();
     },
   };
 }
@@ -134,8 +145,13 @@ function powdbEngine(available: boolean): Engine {
       tempDirs.push(dir);
       const schema = schemaDefToMetadata(schemaDef('no action'));
       const db = await turbinePowDB({ embedded: dir }, schema, { warnOnUnlimited: false });
-      for (const stmt of powqlSchemaDDL(schema)) await db.rawUnsafe(stmt);
-      await seed(db);
+      try {
+        for (const stmt of powqlSchemaDDL(schema)) await db.rawUnsafe(stmt);
+        await seed(db);
+      } catch (err) {
+        await db.disconnect();
+        throw err;
+      }
       return db;
     },
     async close(db) {
@@ -168,12 +184,67 @@ function postgresEngine(onUpdate: 'cascade' | 'no action'): Engine {
         { connectionString: scoped, poolSize: 2, warnOnUnlimited: false },
         schemaDefToMetadata(def),
       );
-      await seed(db);
+      try {
+        await seed(db);
+      } catch (err) {
+        await db.disconnect();
+        throw err;
+      }
       return db;
     },
     async close(db) {
       await db.disconnect();
       await admin([`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`], DATABASE_URL);
+    },
+  };
+}
+
+/**
+ * MySQL re-reads a written row (it has no RETURNING), which is the path most
+ * likely to read a moved key differently. Its own database, so it cannot race
+ * the suites that drop and recreate tables in MYSQL_URL's database.
+ */
+function mysqlEngine(onUpdate: 'cascade' | 'no action'): Engine {
+  const database = onUpdate === 'cascade' ? 'turbine_nwk_cascade' : 'turbine_nwk_no_action';
+  // biome-ignore lint/suspicious/noExplicitAny: mysql2, loaded only when gated on
+  const admin = async (run: (conn: any) => Promise<void>) => {
+    const { createConnection } = await import('mysql2/promise');
+    const conn = await createConnection({ uri: MYSQL_URL, multipleStatements: false });
+    try {
+      await run(conn);
+    } finally {
+      await conn.end();
+    }
+  };
+  return {
+    name: `mysql (on update ${onUpdate})`,
+    keys: onUpdate === 'cascade' ? 'cascade' : 'refuse',
+    skip: MYSQL_URL ? false : 'requires MYSQL_URL / MYSQL_TEST_URL pointing at a MySQL 8 server',
+    async open() {
+      const { mysqlDialect, turbineMysql } = await import('../mysql.js');
+      const def = schemaDef(onUpdate);
+      await admin(async (conn) => {
+        await conn.query(`DROP DATABASE IF EXISTS \`${database}\``);
+        await conn.query(`CREATE DATABASE \`${database}\``);
+        await conn.query(`USE \`${database}\``);
+        for (const sql of schemaToSQL(def, { dialect: mysqlDialect })) await conn.query(sql);
+      });
+      const url = new URL(MYSQL_URL);
+      url.pathname = `/${database}`;
+      const db = await turbineMysql(url.toString(), schemaDefToMetadata(def), { warnOnUnlimited: false });
+      try {
+        await seed(db);
+      } catch (err) {
+        await db.disconnect();
+        throw err;
+      }
+      return db;
+    },
+    async close(db) {
+      await db.disconnect();
+      await admin(async (conn) => {
+        await conn.query(`DROP DATABASE IF EXISTS \`${database}\``);
+      });
     },
   };
 }
@@ -185,6 +256,8 @@ const ENGINES: Engine[] = [
   powdbEngine(powdbAvailable),
   postgresEngine('cascade'),
   postgresEngine('no action'),
+  mysqlEngine('cascade'),
+  mysqlEngine('no action'),
 ];
 
 const SEEDED = { users: [1, 2, 3], posts: ['1:p1:1', '2:p2:2'] };
@@ -197,13 +270,13 @@ for (const engine of ENGINES) {
   describe(`nested writes beside a primary-key change: ${engine.name}`, () => {
     const { it } = skipGate(engine.skip !== false, engine.skip || '');
     let db: Db;
+    /** Close the previous test's client, then open a freshly seeded one. */
     const fresh = async () => {
-      if (db) await engine.close(db);
+      const previous = db;
+      db = undefined;
+      if (previous) await engine.close(previous);
       db = await engine.open();
     };
-    before(async () => {
-      if (engine.skip === false) db = await engine.open();
-    });
     after(async () => {
       if (db) await engine.close(db);
     });
