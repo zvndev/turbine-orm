@@ -197,6 +197,11 @@ await db.users.findMany({
   Without `orderBy`, a to-many relation's order depends on the database and
   the load strategy. Add `orderBy`, or set `stableRelationOrder: true` on the
   client or query to order unordered to-many relations by primary key.
+
+  A paged relation (`limit`, `take`, `offset` or `skip`) is different: Turbine
+  appends the target's primary key to its `orderBy`, or uses the primary key
+  when there is none, so every run and every load strategy returns the same
+  page.
 </Callout>
 
 ## Relation filters

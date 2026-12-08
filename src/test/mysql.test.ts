@@ -147,7 +147,7 @@ describe('turbine-orm/mysql, dialect conformance (no Postgres leakage)', () => {
     const sql = q().buildFindMany({ with: { posts: { orderBy: { title: 'asc' }, limit: 3 } } }).sql;
     // inner subquery alias t0i with ORDER BY / LIMIT before JSON_ARRAYAGG; LIMIT
     // is an inline integer literal on MySQL (not a :pN param).
-    assert.match(sql, /FROM \(SELECT .* ORDER BY t0\.`title` ASC LIMIT 3\) t0i/);
+    assert.match(sql, /FROM \(SELECT .* ORDER BY t0\.`title` ASC, t0\.`id` ASC LIMIT 3\) t0i/);
     assert.match(sql, /JSON_ARRAYAGG/);
     assert.doesNotMatch(sql, FORBIDDEN);
   });

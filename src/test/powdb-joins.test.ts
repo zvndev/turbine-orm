@@ -273,7 +273,7 @@ describe('powdb F2: native-join emission', () => {
       relationLoadStrategy: 'join',
     });
     const call = mock.joinCall()!;
-    assert.match(call.powql, /order c\.views desc \{ __tpk: p\.id,/);
+    assert.match(call.powql, /order c\.views desc, c\.id asc \{ __tpk: p\.id,/);
     assert.doesNotMatch(call.powql, / limit /, 'a limit on the join caps the TOTAL, not each parent');
   });
 });
