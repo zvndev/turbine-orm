@@ -309,6 +309,33 @@ const CASES: Case[] = [
     run: users({ nickname: { not: { contains: 'ally' } } }),
     expect: [3, 6],
   },
+  // A leaf whose SQL is FALSE at a NULL column is TRUE there under NOT.
+  {
+    id: 'NOT over not: { notIn: [] } keeps NULL',
+    run: users({ NOT: { age: { not: { notIn: [] } } } }),
+    expect: ALL_USERS,
+  },
+  { id: 'NOT over not: { in: [] } matches no row', run: users({ NOT: { age: { not: { in: [] } } } }), expect: [] },
+  {
+    id: 'NOT over not: { equals: null } is the NULL rows',
+    run: users({ NOT: { age: { not: { equals: null } } } }),
+    expect: [3],
+  },
+  {
+    id: 'NOT over not: { not: null } is the non-NULL rows',
+    run: users({ NOT: { age: { not: { not: null } } } }),
+    expect: [1, 2, 4, 5, 6],
+  },
+  {
+    id: 'double not over notIn: [] keeps NULL',
+    run: users({ age: { not: { not: { notIn: [] } } } }),
+    expect: ALL_USERS,
+  },
+  {
+    id: 'NOT over a NULL-false leaf beside a comparison',
+    run: users({ NOT: { age: { not: { notIn: [] }, gt: 30 } } }),
+    expect: ALL_USERS,
+  },
   {
     id: 'NOT over a to-one relation keeps a NULL foreign key',
     run: posts({ NOT: { oeUser: { is: { age: 34 } } } }),
