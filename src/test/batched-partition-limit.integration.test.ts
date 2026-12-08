@@ -11,13 +11,14 @@
  *   1. EQUALITY. For a relation whose `orderBy` totally orders the target, the
  *      batched plan returns exactly the join plan's rows, in the join plan's
  *      order, under `'batched'` AND under the default `'auto'`.
- *   2. ELIGIBILITY. For a relation whose `orderBy` does NOT (ties possible, or
- *      no `orderBy` at all), NO wrapper is emitted. That is the load-bearing
- *      half: the join plan takes the limit per parent and the window takes it
- *      over one flat result, so with ties present the two are each free to keep
- *      different rows, and measured on PostgreSQL 16 they did. The shape is
- *      asserted rather than the rows precisely because the rows are the thing
- *      that is not determined.
+ *   2. TIES. A relation whose written `orderBy` can tie (or that has none) is
+ *      given the primary key as a tiebreaker before EITHER plan reads it
+ *      (`pageTiebreakOrderBy` in query/relation-names.ts). Before that, the
+ *      join plan took the limit per parent and the window took it over one flat
+ *      result, so with ties present the two kept different rows (measured on
+ *      PostgreSQL 16), and the loader had to decline the pushdown and fetch
+ *      every child. Now the rows are determined, so this suite asserts them:
+ *      pushed down AND equal to the join plan.
  *
  * Run against a Postgres seeded by src/test/fixtures/seed.sql:
  *   DATABASE_URL=postgres://... npx tsx --test src/test/batched-partition-limit.integration.test.ts
@@ -116,31 +117,34 @@ describe('batched partition-limit pushdown (live PostgreSQL)', () => {
     );
   });
 
-  it('a tied ordering is NOT pushed down (the row choice would not be forced)', async () => {
-    statements = [];
-    await db.table('posts').findMany({
+  it('a tied ordering is tie-broken by the primary key, pushed down, and equals the join plan', async () => {
+    const { rows, batchedSql } = await parity('posts', {
       orderBy: { id: 'asc' },
       with: { comments: { limit: 2, orderBy: { createdAt: 'asc' } } },
-      relationLoadStrategy: 'batched',
-    } as never);
-    assert.deepEqual(wrappers(), [], 'a sort column with ties must keep the client-side slice');
+    });
+    const wrapped = batchedSql.filter((s) => s.includes('ROW_NUMBER'));
+    assert.equal(wrapped.length, 1, 'a tie-broken relation must be bounded in the database');
+    assert.match(wrapped[0]!, /ORDER BY "turbine_pl_src"\."created_at" ASC, "turbine_pl_src"\."id" ASC\)/);
+    assert.ok(
+      (rows as Array<{ comments: unknown[] }>).some((p) => p.comments.length === 2),
+      'no parent hit the limit; the tie was not exercised',
+    );
   });
 
-  it('an unordered limited relation is NOT pushed down', async () => {
-    statements = [];
-    await db.table('posts').findMany({
+  it('an unordered limited relation is paged by the primary key, pushed down, and equals the join plan', async () => {
+    const { batchedSql } = await parity('posts', {
       orderBy: { id: 'asc' },
       with: { comments: { limit: 2 } },
-      relationLoadStrategy: 'batched',
-    } as never);
-    assert.deepEqual(wrappers(), [], 'a relation with no orderBy must keep the client-side slice');
+    });
+    const wrapped = batchedSql.filter((s) => s.includes('ROW_NUMBER'));
+    assert.equal(wrapped.length, 1);
+    assert.match(wrapped[0]!, /ORDER BY "turbine_pl_src"\."id" ASC\)/);
   });
 
-  it('stableRelationOrder makes an unordered relation eligible, on both plans', async () => {
-    // The plan-symmetric way to ask for the bound: `stableRelationOrder` fills a
-    // primary-key ascending order into every to-many relation that declares
-    // none, on the join plan and the batched plan alike, which is what makes the
-    // shape totally ordered rather than making one plan disagree with the other.
+  it('stableRelationOrder still pages an unordered relation by the primary key, on both plans', async () => {
+    // `stableRelationOrder` fills a primary-key ascending order into every
+    // to-many relation that declares none, limited or not; a limited one would
+    // get the same order from the page tiebreaker anyway.
     const { batchedSql } = await parity('posts', {
       orderBy: { id: 'asc' },
       stableRelationOrder: true,

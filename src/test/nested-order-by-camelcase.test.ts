@@ -133,7 +133,7 @@ describe('nested orderBy: camelCase columnMap resolution (reported repro)', () =
     const { sql, params } = q.buildFindMany({
       with: { fields: { orderBy: { sortOrder: 'desc' }, limit: 3 } },
     } as never);
-    assert.ok(sql.includes('ORDER BY t0."sortOrder" DESC LIMIT $1'), sql);
+    assert.ok(sql.includes('ORDER BY t0."sortOrder" DESC, t0."id" ASC LIMIT $1'), sql);
     assert.deepEqual(params, [3]);
   });
 

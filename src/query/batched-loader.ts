@@ -69,7 +69,14 @@ import {
 } from '../query-utils.js';
 import { normalizeKeyColumns, type RelationDef, type SchemaMetadata, type TableMetadata } from '../schema.js';
 import type { ReselectExecutor } from './builder.js';
-import { dedupeOrderEntries, isOrderBySpec, isRelationPickOrderBy, orderByEntries, sortedEntries } from './filters.js';
+import {
+  dedupeOrderEntries,
+  isOrderBySpec,
+  isRelationPickOrderBy,
+  orderByEntries,
+  sortedEntries,
+  totallyOrdered,
+} from './filters.js';
 import type { SkipGlobalFilters, Unsafe, WithClause, WithCount, WithOptions } from './types.js';
 
 /**
@@ -277,8 +284,10 @@ function partitionOrderBy(
     } else {
       sort = value;
     }
-    if (sort !== 'asc' && sort !== 'desc') return null;
-    out.push({ column, direction: sort === 'asc' ? 'ASC' : 'DESC', nulls });
+    // Any case, as the builder's own direction check accepts it.
+    const direction = typeof sort === 'string' ? sort.toLowerCase() : sort;
+    if (direction !== 'asc' && direction !== 'desc') return null;
+    out.push({ column, direction: direction === 'asc' ? 'ASC' : 'DESC', nulls });
   }
   return totallyOrdered(
     meta,
@@ -286,27 +295,6 @@ function partitionOrderBy(
   )
     ? out
     : null;
-}
-
-/**
- * True when sorting by `columns` can leave no two rows of `meta` tied: the list
- * covers every column of the primary key, or of some unique constraint, and
- * every column of that key is NOT NULL.
- *
- * The NOT NULL half is not decoration. A UNIQUE constraint over a nullable
- * column admits any number of NULL rows in PostgreSQL (they are all distinct to
- * the constraint and all equal to a sort), so such a key orders the non-null
- * rows and leaves the NULL ones tied with each other, which is exactly the
- * shape this rule exists to refuse. Primary-key columns are NOT NULL by
- * definition, and are checked anyway: metadata that says otherwise is metadata
- * this proof cannot rest on, and declining costs a bound rather than an answer.
- */
-function totallyOrdered(meta: TableMetadata, columns: string[]): boolean {
-  const sorted = new Set(columns);
-  const nonNullable = (column: string): boolean => meta.columns.some((c) => c.name === column && c.nullable === false);
-  const covered = (key: readonly string[] | undefined): boolean =>
-    key !== undefined && key.length > 0 && key.every((c) => sorted.has(c) && nonNullable(c));
-  return covered(meta.primaryKey) || (meta.uniqueColumns ?? []).some(covered);
 }
 
 /**

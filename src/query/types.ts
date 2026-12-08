@@ -726,9 +726,14 @@ export interface WithOptions<NestedR extends object = Record<never, never>, Nest
    * element order is the authoritative multi-key sort precedence).
    */
   orderBy?: TypedOrderByClause<NestedT, NestedR> | undefined;
-  /** Keep at most this many of each parent's related rows. */
+  /**
+   * Keep at most this many of each parent's related rows. On a to-many
+   * relation a page is always cut from a total order: when `orderBy` can tie
+   * (or is absent), the target's primary key is appended ascending, so the
+   * same call returns the same rows on every plan and every run.
+   */
   limit?: number | undefined;
-  /** Skip this many of each parent's related rows. To-many relations only; refused on a to-one relation. */
+  /** Skip this many of each parent's related rows. To-many relations only; refused on a to-one relation. Pages are cut from a total order, as for `limit`. */
   offset?: number | undefined;
   /** Prisma's spelling of `limit`, folded into it at the args seam. */
   take?: number | undefined;

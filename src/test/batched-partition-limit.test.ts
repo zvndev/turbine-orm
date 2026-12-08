@@ -40,6 +40,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { Dialect } from '../dialect.js';
 import { QueryInterface } from '../query/index.js';
+import { pageTiebreakOrderBy } from '../query/relation-names.js';
 import type { RelationDef, SchemaMetadata, TableMetadata } from '../schema.js';
 import { sqliteDialect } from '../sqlite.js';
 import { mockTable } from './helpers.js';
@@ -260,45 +261,96 @@ describe('batched loader: per-parent limit pushdown (PostgreSQL)', () => {
   });
 });
 
-describe('batched loader: the pushdown is only taken on a TOTAL order', () => {
-  /** True when this query's `posts` follow-up was rewritten by the window. */
-  async function wrapped(args: Record<string, unknown>): Promise<boolean> {
+describe('batched loader: a paged relation is totally ordered before either plan reads it', () => {
+  /** The `posts` follow-up's SQL for this query on the batched plan. */
+  async function followUpSql(args: Record<string, unknown>): Promise<string> {
     const { pool, calls } = makeFakePool();
     await usersQi(pool).findMany(args as never);
-    return /ROW_NUMBER/.test(postsFollowUp(calls).sql);
+    return postsFollowUp(calls).sql;
   }
-
-  it('declines a relation with no orderBy at all', async () => {
-    // An unordered window numbers each partition arbitrarily and so does the
-    // join plan's ORDER-BY-less per-parent LIMIT, but they are different plans
-    // over different row sets: measured on PostgreSQL 16 they returned
-    // different children for every one of 5 parents, while the client-side
-    // slice returned the join plan's rows. The slice therefore stays.
-    assert.equal(await wrapped({ with: { posts: { limit: 2 } } }), false);
-  });
-
-  it('declines an ordering that can leave ties', async () => {
-    // `rank` is neither the primary key nor unique, so two posts of one user
-    // can share a value and "the first 2" is not a defined set.
-    assert.equal(await wrapped({ with: { posts: { limit: 2, orderBy: { rank: 'asc' } } } }), false);
-  });
-
-  it('accepts a NOT NULL unique column that is not the primary key', async () => {
-    assert.equal(await wrapped({ with: { posts: { limit: 2, orderBy: { slug: 'asc' } } } }), true);
-  });
-
-  it('declines a NULLABLE unique column', async () => {
-    // A UNIQUE constraint over a nullable column admits any number of NULL
-    // rows in Postgres, and a sort ties every one of them with the others.
-    assert.equal(await wrapped({ with: { posts: { limit: 2, orderBy: { nickname: 'asc' } } } }), false);
-  });
-
-  it('accepts a partial order once a NOT NULL unique key is appended', async () => {
-    assert.equal(await wrapped({ with: { posts: { limit: 2, orderBy: [{ rank: 'asc' }, { id: 'asc' }] } } }), true);
-    assert.equal(
-      await wrapped({ with: { posts: { limit: 2, orderBy: [{ nickname: 'asc' }, { slug: 'desc' }] } } }),
-      true,
+  /** The top-level statement the JOIN plan sends for this query. */
+  async function joinSql(args: Record<string, unknown>): Promise<string> {
+    const { pool, calls } = makeFakePool();
+    const qi = new QueryInterface<Record<string, unknown>>(
+      // biome-ignore lint/suspicious/noExplicitAny: fake pool
+      pool as any,
+      'users',
+      schema(),
+      [],
+      { preparedStatements: false, warnOnUnlimited: false, relationLoadStrategy: 'join' },
     );
+    await qi.findMany(args as never);
+    return calls[0]!.sql;
+  }
+  const WINDOW = /PARTITION BY "turbine_pl_src"\."user_id" ORDER BY ([^)]*)\)/;
+  const windowOrder = async (args: Record<string, unknown>) => WINDOW.exec(await followUpSql(args))?.[1];
+
+  it('a relation with no orderBy is paged by the primary key, and pushed down', async () => {
+    // Without a tiebreaker "the first 2" is not a defined set: the join plan
+    // and the batched loader each kept their own rows (measured on
+    // PostgreSQL 16, different children for every one of 5 parents), so the
+    // loader used to fetch every child and slice. Ordering both plans by the
+    // primary key makes it one set, which the window can then bound.
+    assert.equal(await windowOrder({ with: { posts: { limit: 2 } } }), '"turbine_pl_src"."id" ASC');
+  });
+
+  it('an ordering that can leave ties gets the primary key appended', async () => {
+    // `rank` is neither the primary key nor unique.
+    assert.equal(
+      await windowOrder({ with: { posts: { limit: 2, orderBy: { rank: 'desc' } } } }),
+      '"turbine_pl_src"."rank" DESC, "turbine_pl_src"."id" ASC',
+    );
+  });
+
+  it('a NULLABLE unique column ties its NULL rows, so it gets the primary key too', async () => {
+    assert.equal(
+      await windowOrder({ with: { posts: { limit: 2, orderBy: { nickname: 'asc' } } } }),
+      '"turbine_pl_src"."nickname" ASC, "turbine_pl_src"."id" ASC',
+    );
+  });
+
+  it('an order that is already total is left exactly as written', async () => {
+    assert.equal(
+      await windowOrder({ with: { posts: { limit: 2, orderBy: { slug: 'asc' } } } }),
+      '"turbine_pl_src"."slug" ASC',
+    );
+    assert.equal(
+      await windowOrder({ with: { posts: { limit: 2, orderBy: [{ nickname: 'asc' }, { slug: 'desc' }] } } }),
+      '"turbine_pl_src"."nickname" ASC, "turbine_pl_src"."slug" DESC',
+    );
+  });
+
+  it('reads a direction in any case, as the builder does', async () => {
+    const expected = '"turbine_pl_src"."rank" DESC, "turbine_pl_src"."id" ASC';
+    assert.equal(await windowOrder({ with: { posts: { limit: 2, orderBy: { rank: 'DESC' } } } }), expected);
+    assert.equal(await windowOrder({ with: { posts: { limit: 2, orderBy: { rank: { sort: 'DESC' } } } } }), expected);
+    // An uppercase term on the key is the key: nothing is appended twice.
+    assert.equal(pageTiebreakOrderBy(postsTable(), { id: 'DESC' }), undefined);
+    assert.equal(
+      await windowOrder({ with: { posts: { limit: 2, orderBy: { slug: 'DESC' } } } }),
+      '"turbine_pl_src"."slug" DESC',
+    );
+  });
+
+  it('an array of empty objects is no order, so it is paged by the primary key like {} and []', async () => {
+    for (const orderBy of [[{}], {}, []]) {
+      assert.equal(
+        await windowOrder({ with: { posts: { limit: 2, orderBy } } }),
+        '"turbine_pl_src"."id" ASC',
+        JSON.stringify(orderBy),
+      );
+    }
+  });
+
+  it('the join plan reads the same tiebreaker, so both plans page the same rows', async () => {
+    const sql = await joinSql({ with: { posts: { limit: 2, orderBy: { rank: 'desc' } } } });
+    assert.match(sql, /ORDER BY "?t\d+"?\."rank" DESC, "?t\d+"?\."id" ASC/);
+  });
+
+  it('an unlimited relation is left unordered, so its SQL is unchanged', async () => {
+    const sql = await followUpSql({ with: { posts: { orderBy: { rank: 'desc' } } } });
+    assert.doesNotMatch(sql, /ROW_NUMBER/);
+    assert.doesNotMatch(sql, /"id" ASC/);
   });
 
   it('declines when a child column is spelled like the wrapper rank alias', async () => {
@@ -400,5 +452,38 @@ describe('batched loader: engines without the dialect hook', () => {
     const followUp = calls.find((c) => /FROM "posts"/.test(c.sql) && !/^SELECT "users"/.test(c.sql))!;
     assert.doesNotMatch(followUp.sql, /ROW_NUMBER/);
     assert.equal((rows[0]!.posts as unknown[]).length, 1);
+  });
+});
+
+describe('pageTiebreakOrderBy', () => {
+  it('keeps a term that is not a plain column and still appends the key', () => {
+    assert.deepEqual(pageTiebreakOrderBy(postsTable(), { comments: { _count: 'desc' } }), [
+      { comments: { _count: 'desc' } },
+      { id: 'asc' },
+    ]);
+    assert.deepEqual(pageTiebreakOrderBy(postsTable(), [{ meta: { path: ['a'], sort: 'asc' } }]), [
+      { meta: { path: ['a'], sort: 'asc' } },
+      { id: 'asc' },
+    ]);
+  });
+
+  it('leaves a vector distance alone, since a second key defeats the nearest-neighbour index scan', () => {
+    const orderBy = { embedding: { distance: { to: [1, 2], metric: 'cosine' } } };
+    assert.equal(pageTiebreakOrderBy(postsTable(), orderBy), undefined);
+  });
+
+  it('uses a NOT NULL unique key when the table has no primary key', () => {
+    const meta = postsTable();
+    meta.primaryKey = [];
+    meta.uniqueColumns = [['nickname'], ['slug']];
+    assert.deepEqual(pageTiebreakOrderBy(meta, { rank: 'desc' }), [{ rank: 'desc' }, { slug: 'asc' }]);
+    meta.uniqueColumns = [['nickname']];
+    assert.equal(pageTiebreakOrderBy(meta, { rank: 'desc' }), undefined);
+  });
+
+  it('leaves a shape the builder refuses for the builder to refuse', () => {
+    assert.equal(pageTiebreakOrderBy(postsTable(), 'asc'), undefined);
+    assert.equal(pageTiebreakOrderBy(postsTable(), [{ rank: 'desc' }, 'id']), undefined);
+    assert.equal(pageTiebreakOrderBy(postsTable(), { titel: 'asc' }), undefined);
   });
 });

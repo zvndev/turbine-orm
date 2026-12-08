@@ -135,7 +135,10 @@ describe('many-to-many SQL generation (unit)', () => {
       with: { tags: { orderBy: { name: 'desc' }, limit: 5 } },
     });
     // Inner subquery wraps the joined rows; outer aggregates.
-    assert.match(sql, /FROM\s+\(SELECT .* JOIN "posts_tags" t0j .* ORDER BY t0\."name" DESC LIMIT \$1\) t0i/);
+    assert.match(
+      sql,
+      /FROM\s+\(SELECT .* JOIN "posts_tags" t0j .* ORDER BY t0\."name" DESC, t0\."id" ASC LIMIT \$1\) t0i/,
+    );
     assert.deepEqual(params, [5]);
   });
 
