@@ -184,6 +184,7 @@ import {
   type CombinatorKey,
   combinatorBranches,
   foldWhereFor,
+  MAX_WHERE_DEPTH,
   relationCardinalityProblem,
   relationFilterValueProblem,
   type WhereFoldOptions,
@@ -2160,10 +2161,10 @@ export class PowqlInterface<T extends object = Record<string, unknown>> implemen
         parts.push({ NOT: { [key]: value } });
       } else {
         // A column leaf is FALSE when the column is non-null and the leaf does
-        // not hold; on a NULL column only an explicit `not: null` (or an empty
-        // `in`) makes it FALSE, every other comparison is unknown there.
+        // not hold; on a NULL column it is FALSE only when its SQL is FALSE
+        // there (see operatorAtNull), every other comparison is unknown there.
         const op = value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : undefined;
-        const falseAtNull = op !== undefined && (op.not === null || (Array.isArray(op.in) && op.in.length === 0));
+        const falseAtNull = op !== undefined && !Array.isArray(op) && this.operatorAtNull(key, op) === 'false';
         const branch = { AND: [{ [key]: { not: null } }, { NOT: { [key]: value } }] };
         parts.push(falseAtNull ? { OR: [branch, { [key]: null }] } : branch);
       }
@@ -2171,6 +2172,44 @@ export class PowqlInterface<T extends object = Record<string, unknown>> implemen
     // A where with no condition is TRUE for every row, so FALSE for none.
     if (parts.length === 0) return this.falseWhere();
     return (parts.length === 1 ? parts[0] : { OR: parts }) as WhereClause<T>;
+  }
+
+  /**
+   * What an operator object on `field` is, under SQL three-valued logic, for a
+   * row whose column is NULL: its operators are ANDed, `equals: null` is TRUE
+   * there (`IS NULL`), `not: null` FALSE (`IS NOT NULL`), an empty `in` FALSE
+   * and an empty `notIn` TRUE (constants on every engine), and a `not` holding
+   * an operator object negates what that object is (so `not: { notIn: [] }`
+   * is FALSE and `not: { equals: null }` FALSE). Every other comparison with
+   * a NULL column is unknown. JSON columns keep only the constant rules, as
+   * the SQL fold does: their `not` is a document comparison.
+   */
+  private operatorAtNull(field: string, op: Record<string, unknown>, depth = 0): 'true' | 'false' | 'unknown' {
+    const json = isJsonColumn(this.column(field), this.schema.enums);
+    let out: 'true' | 'false' | 'unknown' = 'true';
+    for (const [name, value] of Object.entries(op)) {
+      if (value === undefined || name === 'mode') continue;
+      let part: 'true' | 'false' | 'unknown' = 'unknown';
+      if ((name === 'in' || name === 'notIn') && Array.isArray(value) && value.length === 0) {
+        part = name === 'in' ? 'false' : 'true';
+      } else if (value === null && (name === 'equals' || name === 'not')) {
+        part = name === 'equals' ? 'true' : 'false';
+      } else if (
+        name === 'not' &&
+        !json &&
+        depth < MAX_WHERE_DEPTH &&
+        typeof value === 'object' &&
+        !Array.isArray(value) &&
+        !isScalarOperand(value) &&
+        !isColumnReference(value)
+      ) {
+        const inner = this.operatorAtNull(field, value as Record<string, unknown>, depth + 1);
+        part = inner === 'true' ? 'false' : inner === 'false' ? 'true' : 'unknown';
+      }
+      if (part === 'false') return 'false';
+      if (part === 'unknown') out = 'unknown';
+    }
+    return out;
   }
 
   /**
