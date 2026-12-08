@@ -908,7 +908,7 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Run turbine-orm/powdb integration tests against the embedded engine
-        run: npx tsx --test src/test/powdb.integration.test.ts
+        run: npx tsx --test src/test/powdb.integration.test.ts src/test/nested-write-key-change.test.ts
         env:
           # This job's gate is a loadable prebuilt binary, not an env var, and its
           # skip path is the one documented above ("on a platform without a
