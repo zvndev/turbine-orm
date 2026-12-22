@@ -30,7 +30,7 @@
     "better-sqlite3": "12.11.1",
     "drizzle-orm": "0.45.4",
     "drizzle-rc": "npm:drizzle-orm@1.0.0-rc.5",
-    "mysql2": "3.24.6",
+    "mysql2": "3.25.0",
     "pg": "8.23.1",
     "tsx": "^4.19.0",
     "turbine-orm": "file:.."
