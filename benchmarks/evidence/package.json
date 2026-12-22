@@ -19,7 +19,7 @@
     "drizzle-stable": "npm:drizzle-orm@0.45.4",
     "drizzle-candidate": "npm:drizzle-orm@1.0.0-rc.5",
     "pg": "8.23.1",
-    "mysql2": "3.24.6",
+    "mysql2": "3.27.0",
     "mssql": "11.0.2",
     "tsx": "4.23.15"
   }
