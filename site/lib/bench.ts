@@ -128,8 +128,3 @@ export function timesTurbine(key: 'drizzle' | 'prisma'): number {
 export function shortRatio(v: number): string {
   return `${v.toFixed(1)}x`;
 }
-
-/** The one-line speed claim the site repeats: metadata, share card, landing page. */
-export const SPEED_CLAIM = `${shortRatio(timesTurbine('drizzle'))} faster than Drizzle and ${shortRatio(
-  timesTurbine('prisma'),
-)} faster than Prisma`;

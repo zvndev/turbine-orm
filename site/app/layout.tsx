@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from 'next';
 import { DM_Sans, JetBrains_Mono, Saira } from 'next/font/google';
 import type { ReactNode } from 'react';
 import './globals.css';
-import { SPEED_CLAIM } from '../lib/bench';
+import { HOME_DESCRIPTION, HOME_TITLE } from '../lib/marketing';
 
 // Display face: Saira with its width axis, set wide for headings.
 const saira = Saira({
@@ -25,29 +25,24 @@ const jetbrains = JetBrains_Mono({
   weight: ['400', '500', '600'],
 });
 
-const description =
-  `The TypeScript ORM for Postgres, ${SPEED_CLAIM}. Nested data in one round trip, types down to the last relation, one dependency (pg), and read-only tools for coding agents. MIT.`;
-
 export const metadata: Metadata = {
   title: {
-    default: 'Turbine ORM, a TypeScript ORM for Postgres',
+    default: HOME_TITLE,
     template: '%s, Turbine ORM',
   },
-  description,
+  description: HOME_DESCRIPTION,
   metadataBase: new URL('https://turbineorm.dev'),
   openGraph: {
-    title: 'Turbine ORM: raw SQL speed, zero raw SQL',
-    description:
-      `The TypeScript ORM for Postgres. ${SPEED_CLAIM[0].toUpperCase()}${SPEED_CLAIM.slice(1)}, nested data in one round trip, one dependency. MIT.`,
+    title: HOME_TITLE,
+    description: HOME_DESCRIPTION,
     url: 'https://turbineorm.dev',
     siteName: 'Turbine ORM',
     type: 'website',
   },
   twitter: {
     card: 'summary_large_image',
-    title: 'Turbine ORM: raw SQL speed, zero raw SQL',
-    description:
-      `The TypeScript ORM for Postgres. ${SPEED_CLAIM[0].toUpperCase()}${SPEED_CLAIM.slice(1)}, nested data in one round trip, one dependency. MIT.`,
+    title: HOME_TITLE,
+    description: HOME_DESCRIPTION,
   },
   // The ?v= suffix makes browsers drop a cached icon when the mark changes.
   icons: {

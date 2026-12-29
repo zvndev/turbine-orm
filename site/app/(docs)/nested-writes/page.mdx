@@ -70,7 +70,7 @@ await db.users.create({
 
 A target that does not exist throws `ValidationError` ([E003](/errors#e003)).
 
-On PostgreSQL and SQLite, Turbine can check a list of distinct primary keys in one read and connect the children in one update. This optimization applies to simple `hasMany` links. More complex selectors, repeated keys, middleware and global filters keep the per-row path.
+On PostgreSQL and SQLite, Turbine can batch simple `hasMany` links by distinct primary key. For example, the [100-post test](https://github.com/zvndev/turbine-orm/blob/v0.96.1/src/test/nested-write-batch.test.ts) records **one lookup and one update** on the posts table. Parent queries and transaction control are separate. More complex selectors, repeated keys, middleware and global filters keep the per-row path.
 
 ### Connecting a row someone else owns, `scopedConnect`
 

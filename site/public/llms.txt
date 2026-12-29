@@ -1,17 +1,17 @@
 # Turbine ORM
 
-> Turbine is a Postgres-first TypeScript ORM with a Prisma-like API (findMany, findUnique, with, where), written from scratch with exactly one runtime dependency (pg): no query engine, no WASM. Nested relations resolve in one SQL statement. It ships an 11-tool read-only MCP server for coding agents, offline missing-index advice (turbine doctor), a read-only-by-default Studio, PII enforced in the emitted SQL, and consent-gated destructive migrations. Optional SQLite, MySQL, SQL Server, and PowDB engines expose the same typed API behind subpath exports. MIT.
+> Turbine is a Postgres-first TypeScript ORM with a Prisma-like API (findMany, findUnique, with, where), written from scratch with exactly one runtime dependency (pg): no query engine, no WASM. Nested reads use one SQL statement with `relationLoadStrategy: 'join'`; the default `'auto'` can batch selected relations. It ships a read-only MCP server with twelve tools on PostgreSQL, offline missing-index advice (turbine doctor), a read-only-by-default Studio, PII enforced in the emitted SQL, and consent-gated destructive migrations. Optional SQLite, MySQL, SQL Server, and PowDB engines expose the same typed API behind subpath exports. MIT.
 
-Turbine is designed to be legible to AI coding agents: an installable query-writing skill (npx turbine skill, whose every factual claim is executed against a live database on each release), a read-only MCP server (npx turbine mcp, eleven tools including a relation graph and a join-path finder that returns the `with` clause to write), a deterministic codegen flow (introspect the database, generate a typed client, query through it), fully typed query arguments that make invalid queries a compile error, and a stable typed error system (codes TURBINE_E001 through E020) that agents can branch on instead of parsing messages. Point an agent at this file and the docs below to teach it how to use Turbine correctly.
+Turbine is designed to be legible to AI coding agents: an installable query-writing skill (npx turbine skill, whose every factual claim is executed against a live database on each release), a read-only MCP server (npx turbine mcp, twelve tools on PostgreSQL including a relation graph and a join-path finder that returns the `with` clause to write), a deterministic codegen flow (introspect the database, generate a typed client, query through it), fully typed query arguments that make invalid queries a compile error, and a stable typed error system (codes TURBINE_E001 through E021) that agents can branch on instead of parsing messages. Point an agent at this file and the docs below to teach it how to use Turbine correctly.
 
 Key facts:
 - Postgres-first. PostgreSQL 14+ is the supported floor, which is what CI tests (14, 15, 16, 17). Node.js 20+ (the SQLite engine needs Node 22.5+).
 - Exactly one runtime dependency: pg. Optional engines load their drivers lazily and never ship to Postgres users.
-- Nested relations resolve in a single statement, via json_agg plus correlated subqueries. This is table stakes rather than a differentiator: Drizzle compiles relational queries to LEFT JOIN LATERAL plus JSON aggregation, Prisma does the same under its relationJoins preview flag, and Kysely ships jsonArrayFrom helpers. Do not describe it as something other ORMs cannot do.
+- For one SQL statement on Postgres, use `with` and `relationLoadStrategy: 'join'`. In 0.96.1, eligible batched Postgres reads apply per-parent offsets before loading deeper relations. Simple `hasMany.connect` lists of distinct primary keys can use one child lookup and one child update on PostgreSQL and SQLite; middleware, global filters and more complex selectors keep the per-row path.
 - Studio (`npx turbine studio`) is read-only by default: loopback bound, 192-bit per-process token, every read inside BEGIN READ ONLY, no raw-SQL surface, and the write endpoints are not registered at all unless `--write` is passed. PII-tagged columns are redacted server-side.
 - PII is a schema contract. A column tagged `pii: true` is excluded from every default projection at the SQL level on every engine, and is refused as a groupBy key and as a _min/_max target. `includePii: UNSAFE` unlocks it per read (see the privilege-option rule below; a literal `includePii: true` throws).
 - Three query options are PRIVILEGE OPTIONS, unlocked by an imported symbol and by nothing else: `skipGlobalFilters`, `includePii`, `allowFullTableScan`. `import { UNSAFE } from 'turbine-orm'` and pass `UNSAFE`; the array form is `skipGlobalFilters: [UNSAFE, 'posts']`. Every other value that asks for the privilege, `true` included, throws ValidationError (TURBINE_E003), because these options sit next to `where` on the same args object and `db.users.findMany({ ...req.body })` used to let a request body drop the tenant filter, the PII projection, or the empty-where guard. JSON.parse cannot produce a symbol, so parsed input cannot reach them.
-- Errors carry WHERE keys, never values, so they are safe to log unscrubbed. The full where object is available as err.where.
+- Use typed error codes for handling failures. A message can omit filter values while the error object still carries the original filter in `err.where`.
 - Destructive migrations (DROP TABLE, DROP COLUMN, TRUNCATE, unqualified DELETE/UPDATE, ALTER COLUMN TYPE) are refused by migrate up/down and push until confirmed interactively or with --allow-destructive.
 - Fully typed: `npx turbine generate` introspects the schema and emits entity types, Create/Update input types, and a typed client. `with` results are inferred end to end at arbitrary depth.
 - All user values are parameterized ($1, $2, ...) and never string-interpolated. LIKE wildcards are escaped automatically.
@@ -33,7 +33,7 @@ Common mistakes to avoid when generating Turbine code:
 ## Docs
 
 - [Quick Start](https://turbineorm.dev/quickstart): Install, set DATABASE_URL, generate the typed client, run your first query and nested `with`.
-- [Why Turbine](https://turbineorm.dev/why-turbine): Why teams pick Turbine: faster than Drizzle and Prisma against hand-written SQL, one dependency, built for AI agents, index advice from `turbine doctor`, an easy move from Prisma, and when another ORM fits better.
+- [Why Turbine](https://turbineorm.dev/why-turbine): Typed nested reads, batched writes, one runtime dependency, agent tools, index advice, and when another ORM fits better.
 - [Turbine for AI agents](https://turbineorm.dev/ai-agents): How to point a coding agent at Turbine: the installable query skill (`npx turbine skill`), the MCP server, the deterministic codegen flow, and a drop-in agent-instructions snippet.
 - [Reading and writing](https://turbineorm.dev/queries): findMany, findUnique, findFirst, select and omit, row locks, create, createMany, update, upsert, delete, update expressions, and streaming.
 - [Filtering and sorting](https://turbineorm.dev/filtering): Every WHERE operator, relation, JSON, array and full-text filters, orderBy, pagination, cursors and distinct.
@@ -51,7 +51,7 @@ Common mistakes to avoid when generating Turbine code:
 - [Views & Generated Columns](https://turbineorm.dev/views): Read-only views and generated columns in the generated client.
 - [Zod Schemas](https://turbineorm.dev/zod): Generating Zod validators from the introspected schema.
 - [Read Replicas](https://turbineorm.dev/read-replicas): Round-robin read routing and the $primary() escape hatch.
-- [Typed Errors](https://turbineorm.dev/errors): Every error code (E001-E020) and the retry patterns.
+- [Typed Errors](https://turbineorm.dev/errors): Every error code (E001-E021) and the retry patterns.
 - [Upgrading to 0.90](https://turbineorm.dev/upgrading-to-0-90): The breaking changes in 0.90, results that change without an error first, with how to find affected call sites and before/after code for most.
 - [CLI](https://turbineorm.dev/cli): init, generate/pull, push, migrate, seed, doctor, studio, mcp, observe.
 - [CLI Config Module](https://turbineorm.dev/cli-module): The importable turbine-orm/cli subpath: TurbineCliConfig, config discovery and loading, resolveConfig precedence, seed-file resolution.
@@ -67,7 +67,7 @@ Common mistakes to avoid when generating Turbine code:
 - [Turbine + Neon](https://turbineorm.dev/neon): Neon-specific setup over HTTP and WebSocket drivers.
 - [Turbine + BataDB](https://turbineorm.dev/batadb): Setup notes for BataDB.
 - [Studio](https://turbineorm.dev/studio): The local database UI (npx turbine studio), its security model, and --demo mode.
-- [MCP Server](https://turbineorm.dev/mcp): A read-only Model Context Protocol server (npx turbine mcp) exposing eleven tools to agents: schema, table detail, relation graph, join paths (returns the with clause to write), migrations, doctor, EXPLAIN, query compilation (the exact SQL, without running it), table stats, sample rows, and error lookup.
+- [MCP Server](https://turbineorm.dev/mcp): A read-only Model Context Protocol server (npx turbine mcp) exposing twelve tools on PostgreSQL: schema, table detail, relation graph, join paths (returns the with clause to write), migrations, doctor, EXPLAIN, query compilation (the exact SQL, without running it), table stats, sample rows, error lookup and engine capabilities.
 - [Observability](https://turbineorm.dev/observability): Query lifecycle events and built-in metrics aggregation.
 - [The PowDB Module](https://turbineorm.dev/powdb): The turbine-orm/powdb subpath in full: transports, capability gating, PowQL helpers, schema DDL, introspection, and error mapping.
 - [Writing a Custom Dialect](https://turbineorm.dev/dialects): The exported Dialect contract: capability flags, resultStrategy, required primitives, and the additive override hooks.
