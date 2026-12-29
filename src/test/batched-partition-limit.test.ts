@@ -38,7 +38,7 @@
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import type { Dialect } from '../dialect.js';
+import { type Dialect, postgresDialect } from '../dialect.js';
 import { QueryInterface } from '../query/index.js';
 import { pageTiebreakOrderBy } from '../query/relation-names.js';
 import type { RelationDef, SchemaMetadata, TableMetadata } from '../schema.js';
@@ -63,6 +63,14 @@ function postsTable(): TableMetadata {
   ]);
   meta.uniqueColumns = [['id'], ['slug'], ['nickname']];
   meta.columns.find((c) => c.name === 'nickname')!.nullable = true;
+  meta.relations.comments = {
+    type: 'hasMany',
+    name: 'comments',
+    from: 'posts',
+    to: 'comments',
+    foreignKey: 'post_id',
+    referenceKey: 'id',
+  };
   return meta;
 }
 
@@ -97,6 +105,10 @@ function schema(): SchemaMetadata {
         },
       ),
       posts: postsTable(),
+      comments: mockTable('comments', [
+        { name: 'id', field: 'id' },
+        { name: 'post_id', field: 'postId' },
+      ]),
       profiles: mockTable('profiles', [
         { name: 'id', field: 'id' },
         { name: 'user_id', field: 'userId' },
@@ -166,6 +178,61 @@ describe('batched loader: per-parent limit pushdown (PostgreSQL)', () => {
     // The bound is a BOUND VALUE, never interpolated into the text.
     assert.doesNotMatch(followUp.sql, /<= 2\b/);
     assert.equal(followUp.params[followUp.params.length - 1], 2);
+  });
+
+  it('binds both rank bounds and never skips twice on the returned page', async () => {
+    const { pool, calls } = makeFakePool({
+      ...CANNED,
+      posts: [{ ...CANNED.posts![1], __turbine_rn: '1001' }],
+    });
+    const rows = await usersQi(pool).findMany({
+      with: { posts: { where: { title: 'p2' }, skip: 1000, take: 2, with: { comments: true } } },
+    } as never);
+    const sql = postsFollowUp(calls);
+    assert.match(sql.sql, /"__turbine_rn" <= \$3 AND "turbine_pl_rank"\."__turbine_rn" > \$4/);
+    assert.deepEqual(sql.params.slice(-2), [1002, 1000]);
+    assert.deepEqual(rows[0]!.posts, [
+      { id: 11, userId: 1, title: 'p2', rank: 2, slug: 's2', nickname: 'n2', comments: [] },
+    ]);
+    assert.deepEqual(calls.find((c) => c.sql.includes('FROM "comments"'))?.params, [[11]]);
+  });
+
+  it('keeps the client offset for custom wrappers that implement only the upper bound', async () => {
+    const { pool, calls } = makeFakePool();
+    const custom: Dialect = {
+      ...postgresDialect,
+      buildPartitionLimit(input) {
+        assert.equal(input.offsetPlaceholder, undefined);
+        return postgresDialect.buildPartitionLimit!(input);
+      },
+    };
+    const rows = await usersQi(pool, custom).findMany({ with: { posts: { skip: 1, take: 1 } } } as never);
+    assert.deepEqual(postsFollowUp(calls).params, [[1, 2], 2]);
+    assert.deepEqual(
+      (rows[0]!.posts as { id: number }[]).map((p) => p.id),
+      [11],
+    );
+    assert.deepEqual(rows[1]!.posts, []);
+  });
+
+  it('compiles an empty page for validation without fetching children or grandchildren', async () => {
+    const { pool, calls } = makeFakePool();
+    const qi = usersQi(pool, sqliteDialect);
+    const rows = await qi.findMany({ with: { posts: { take: 0, with: { comments: true } } } } as never);
+    assert.deepEqual(
+      rows.map((r) => r.posts),
+      [[], []],
+    );
+    assert.equal(calls.length, 1);
+    await assert.rejects(qi.findMany({ with: { posts: { take: 0, with: { missing: true } } } } as never), /missing/);
+  });
+
+  it('pages before loading descendants on dialects without a window wrapper', async () => {
+    const { pool, calls } = makeFakePool();
+    await usersQi(pool, sqliteDialect).findMany({
+      with: { posts: { take: 1, skip: 1, with: { comments: true } } },
+    } as never);
+    assert.deepEqual(calls.find((c) => c.sql.includes('FROM "comments"'))?.params, ['[11]']);
   });
 
   it("mirrors the relation's orderBy into the window AND the outer result", async () => {

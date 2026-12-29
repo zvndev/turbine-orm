@@ -293,7 +293,8 @@ const db = turbine({ connectionString: process.env.DATABASE_URL, autoRoundTripMs
 ### `'batched'`
 
 - Each level of relations adds a round trip. At 1 ms of round trip `'join'` already wins on small reads, so benchmark on a link like production ([numbers](/benchmarks)).
-- A per-relation `limit` still applies per parent. Inside `$transaction`, the follow-ups see the transaction's writes.
+- A per-relation `limit` and `offset` apply per parent. For a page ordered by ordinary columns that uniquely identify each row, PostgreSQL filters both ends of the page in the database. When Turbine has to slice the results itself, it does so before loading the next level of relations.
+- Many-to-many reads follow the junction links in database order, even when more than 32,000 target keys are involved. Inside `$transaction`, follow-ups see the transaction's writes.
 - Composite-key relations throw `UnsupportedFeatureError` ([E017](/errors#e017)). Use `'join'` for those.
 
 ### `'flatten'`: to-one relations as a LEFT JOIN

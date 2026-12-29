@@ -1171,6 +1171,7 @@ export const mssqlDialect: Dialect = {
   // implicitly converts the nvarchar `value` to the column's type, and
   // mssqlInListJson writes each element as the text that converts to the value
   // `equals` binds. OPENJSON requires SQL Server 2016+.
+  expandsInLists: false,
   buildInClause(expr: string, paramRef: string, negated: boolean): string {
     return `${expr} ${negated ? 'NOT IN' : 'IN'} (SELECT [value] FROM OPENJSON(${paramRef}))`;
   },

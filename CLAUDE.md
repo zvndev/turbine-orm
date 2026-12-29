@@ -66,7 +66,7 @@ The core insight: instead of N+1 queries for nested relations, Turbine generates
 
 ## Site at site/
 
-This repo ships the library **and** its marketing/docs site. The site lives at `site/` (a standalone Next.js 15 App Router project with its own `package.json` and `node_modules`) and deploys to `turbineorm.dev` via the Vercel project `zvn-dev/turbine-docs`.
+This repo ships the library **and** its marketing/docs site. The site lives at `site/` (a standalone Next.js 16 App Router project with its own `package.json` and `node_modules`) and deploys to `turbineorm.dev` via the Vercel project `zvn-dev/turbine-docs`.
 
 - Library work stays in `src/`. Site work stays in `site/`. Don't cross the streams.
 - Every release updates **both** surfaces in a single commit: library + `site/` + `CHANGELOG.md` + version bump, landed through a PR. The `vX.Y.Z` tag then publishes to npm via `release.yml`, and Vercel deploys the site from `main` on push.

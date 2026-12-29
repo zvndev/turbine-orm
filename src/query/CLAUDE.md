@@ -213,7 +213,9 @@ src/
                       never a fingerprint of its fields, because options change the SQL
                       without being in the cache key; a copy with any field changed (the
                       batched loader's `defaultLimit: undefined` children) is another
-                      object and so another cache. Every transaction of a client, and every
+                      object and so another cache. `childQueryOptions` memoizes that derived
+                      object per original options identity; the reader and its connection
+                      stay local to the accessor. Every transaction of a client, and every
                       nested write, builds from ONE options object (`txQueryOptions`,
                       memoized per options object, returning already-tx-scoped options
                       as they are); a fresh `{ ...options, _txScoped: true }` per
@@ -428,9 +430,12 @@ src/
                       single-statement `json_agg` join, runs the base query without relation
                       subqueries, then ONE flat follow-up per relation
                       (`WHERE fk = ANY($1)`, chunked at MAX_RELATION_KEYS=32_000) and stitches
-                      client-side, output byte-for-byte equal to the join strategy. Runs on
-                      the caller's executor/connection (tx-safe); per-relation `limit` applied
-                      client-side per parent; composite-key relations throw E017. Validation
+                      client-side. For ordered many-to-many reads, chunk the sources, not
+                      the ordered targets for a parent. MySQL can use the junction as a
+                      subquery where expanding a target list would exhaust its bind budget.
+                      PostgreSQL pushes both rank bounds of eligible hasMany pages into
+                      SQL. Apply any remaining per-parent slice before recursing. Runs on
+                      the caller's executor/connection; composite-key relations throw E017. Validation
                       is DATA-INDEPENDENT (0.65): there is deliberately no early return on
                       zero parents/keys/children anywhere in the tree walk; each level
                       compiles its child findMany (one SQL string build, nothing executes)

@@ -82,6 +82,55 @@ testFn('nested write integration tests', () => {
   });
 
   describe('create with nested connect', () => {
+    it('batches scoped primary keys with ANY and skips redundant UNNEST results', async () => {
+      const client = new TurbineClient(
+        { connectionString: DATABASE_URL!, scopedConnect: true, preparedStatements: true },
+        schema,
+      );
+      const childSql: string[] = [];
+      client.$on('query', ({ model, sql }) => {
+        if (model === 'posts') childSql.push(sql);
+      });
+      try {
+        await client.$transaction(async (tx) => {
+          const users = tx.table('users');
+          const data = ['first', 'second'].map((title) => ({ title, content: 'body', orgId: 1 }));
+          const user = row(
+            await users.create({
+              data: {
+                email: `batch-${Date.now()}@example.com`,
+                name: 'Batch',
+                orgId: 1,
+                posts: { createMany: { data } },
+              },
+            }),
+          );
+          const inserts = childSql.filter((sql) => /^INSERT/.test(sql));
+          assert.equal(inserts.length, 1);
+          assert.match(inserts[0]!, /UNNEST\(/);
+          assert.doesNotMatch(inserts[0]!, /RETURNING/);
+          const connect = (user.posts as { id: number }[]).map(({ id }) => ({ id }));
+          assert.equal(connect.length, 2);
+
+          childSql.length = 0;
+          const updated = row(await users.update({ where: { id: user.id }, data: { posts: { connect } } }));
+          assert.equal((updated.posts as object[]).length, 2);
+          assert.equal(childSql.length, 2);
+          assert.match(childSql[0]!, /^SELECT .* = ANY\(\$1\)/);
+          assert.match(childSql[1]!, /^UPDATE .* = ANY\(\$\d+\)/);
+          assert.match(childSql[1]!, / IS NULL .*OR /);
+          // The fixed internal OR must not de-opt the prepared update.
+          const prepared = await tx.rawUnsafe(
+            'SELECT name FROM pg_prepared_statements WHERE statement = $1',
+            childSql[1],
+          );
+          assert.equal(prepared.length, process.env.TURBINE_DISABLE_PREPARED === '1' ? 0 : 1);
+        });
+      } finally {
+        await client.disconnect();
+      }
+    });
+
     it('connects existing children to new parent', async () => {
       const post = row(
         await db.table('posts').create({

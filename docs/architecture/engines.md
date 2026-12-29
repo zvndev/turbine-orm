@@ -187,8 +187,10 @@ src/
                         peak heap against +0.5 MB for the join plan). PostgreSQL only
                         in this release (gated on `capabilities.partitionLimitPushdown`);
                         the other engines' emitted SQL is unchanged.
-                        The client-side slice is KEPT as the belt-and-braces bound and
-                        is a no-op once the engine has already limited each partition.
+                        The built-in wrapper also binds a lower rank for a positive
+                        offset. A custom wrapper still gets the upper bound alone
+                        (offset + limit); only then is the offset sliced client-side.
+                        The client-side limit remains a final bound in both cases.
                       • THE INHERITANCE TRAP, and the rule that follows from it: EVERY
                         engine dialect is built by SPREADING `postgresDialect`
                         (`...postgresDialect` in sqlite.ts / mysql.ts / mssql.ts /

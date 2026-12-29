@@ -447,7 +447,13 @@ export default [
     // Shared pull cleanup and generator templates were consolidated first.
     // Deliberately revise the main README claim to 150 kB for this added API;
     // retain the 117 kB edge claim and every other existing budget.
-    limit: '156 kB',
+    limit: '157 kB',
+    // 0.96.1: the shared loader now keeps one database order per parent,
+    // stitches sparse links directly and skips discarded descendants. Nested
+    // connect batches include target checks and per-row fallbacks. Compared
+    // to e59f2aa with the same toolchain: main 155.90 -> 156.71 kB, SQLite
+    // 133.88 -> 134.80, better-sqlite3 135.51 -> 136.39, PowDB 150.75 ->
+    // 151.60. Round only these four up; keep the edge claim and other caps.
     // RAISED 2026-11-15, 154 -> 156 kB, a recorded decision, with the README
     // claim. One relation derivation for every engine and `defineSchema`
     // (catalog-metadata.ts `deriveRelations`), measured with `npm run build`
@@ -554,7 +560,7 @@ export default [
   {
     name: 'sqlite entry, turbine-orm/sqlite (node:sqlite + client graph)',
     path: 'dist/sqlite.js',
-    limit: '134 kB',
+    limit: '135 kB',
     // Early view-write refusal before nested effects: 127101 B (+103 B).
     // Restore the documented 5% engine headroom, rounded to a whole kB.
     ignore: [...PG, 'node:sqlite'],
@@ -565,7 +571,7 @@ export default [
     // The native peer's installed bytes are measured separately, not counted as zero.
     name: 'optional better-sqlite3 entry (peer excluded; installed native bytes measured separately)',
     path: 'dist/better-sqlite3.js',
-    limit: '136 kB',
+    limit: '137 kB',
     // Prisma-compat parity, same shared graph: 134153 -> 135212 B (+1059).
     ignore: [...PG, 'better-sqlite3'],
     modifyEsbuildConfig: nodePlatform,
@@ -613,7 +619,7 @@ export default [
     // The largest entry: it carries the whole client/query graph AND powql.ts,
     // a second, parallel query generator for a non-SQL language.
     path: 'dist/powdb.js',
-    limit: '151 kB',
+    limit: '152 kB',
     // Prisma-compat parity, same shared graph: 149211 -> 150234 B (+1023).
     // Both PowDB drivers are optional peers behind dynamic imports (the
     // networked client and the embedded napi addon), so neither is in the

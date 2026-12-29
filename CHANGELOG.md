@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.96.1 (2026-12-29)
+
+### Fixed
+
+- **Stable pages across large relations.** Batched many-to-many reads used
+  to concatenate separately sorted groups of 32,000 targets. A row in the
+  second group could belong on the first page. The database now orders the
+  targets together for each parent, and Turbine follows the junction links
+  instead of scanning every target for every parent. This also applies when
+  the default `auto` strategy chooses batching.
+- `scopedConnect` now applies inside explicit transactions as it does in
+  implicit ones. With the option enabled, moving a child owned by another
+  parent requires an explicit update. An omitted ownership field is no
+  longer treated as an unowned child.
+- PowDB keeps null rows when negating a nested `not` filter, matching the
+  other engines.
+
+### Upgrading
+
+- Custom dialects that override the list hooks can set `expandsInLists:
+  false` when an entire list binds as one parameter. Turbine otherwise
+  assumes custom list hooks expand the keys and bounds their input.
+
+### Performance
+
+- Paged to-many relations use the target key to break ties when possible.
+  On PostgreSQL, eligible batched pages now filter out skipped rows before
+  sending them to the client. Nested reads load descendants only for the
+  retained page. Batched child queries reuse SQL templates across transactions
+  without sharing connections.
+- Eligible `hasMany.connect` calls on PostgreSQL and SQLite validate distinct
+  primary keys together and update them in one statement. Nested inserts can
+  skip returning rows the final read already supplies. Middleware and global
+  filters keep their original per-operation behavior.
+
 ## 0.96.0 (2026-11-25)
 
 Closes twelve gaps between `turbine-orm/prisma-compat` and Prisma, found by

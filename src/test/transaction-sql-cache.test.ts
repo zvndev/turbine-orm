@@ -86,6 +86,44 @@ describe('transactions share the SQL template cache', () => {
     );
   });
 
+  it('reuses the child template across transactions without reusing a transaction reader', async () => {
+    const s = schema();
+    s.tables.users!.relations.posts = {
+      type: 'hasMany',
+      name: 'posts',
+      from: 'users',
+      to: 'posts',
+      foreignKey: 'user_id',
+      referenceKey: 'id',
+    };
+    s.tables.posts = mockTable('posts', [
+      { name: 'id', field: 'id' },
+      { name: 'user_id', field: 'userId' },
+    ]);
+    const pool = fakePool();
+    const db = new TurbineClient({ pool: pool as Any, relationLoadStrategy: 'batched', defaultLimit: 1 }, s);
+    const readers: QueryInterface<Record<string, unknown>>[] = [];
+    for (let i = 0; i < 3; i++) {
+      await db.$transaction(async (tx: Any) => {
+        // A miss still compiles every child, even when the parent query is empty.
+        await tx.users.findMany({ with: { posts: true } });
+        const child = tx.users.batchedChildCache.get('posts');
+        assert.ok(child);
+        readers.push(child);
+      });
+    }
+    assert.equal(new Set(readers).size, 3);
+    assert.deepEqual(
+      readers.map((r) => [r.cacheStats().hits, r.cacheStats().misses]),
+      [
+        [0, 1],
+        [1, 0],
+        [1, 0],
+      ],
+    );
+    assert.equal(pool.conns.length, 3);
+  });
+
   it('every statement shape reads the shared cache, writes included', async () => {
     const db = new TurbineClient({ pool: fakePool() as Any, warnOnUnlimited: false }, schema());
     const build = (tx: Any, i: number) => {
