@@ -2,7 +2,7 @@
 
 **A Postgres ORM written from scratch. One dependency.**
 
-Turbine is a TypeScript ORM for Postgres. Load users, their posts and each post's comments in one typed call. Choose a single SQL statement or let Turbine batch related rows. The only runtime dependency is `pg`. No engine binary, no WASM. MIT.
+Turbine is a TypeScript ORM for Postgres. Load users, their posts and each post's comments in one typed call. Choose a single SQL statement or let Turbine batch related rows. A read-only MCP server (twelve tools on PostgreSQL) lets coding agents inspect your schema and preview the SQL a query would run. The only runtime dependency is `pg`. No engine binary, no WASM. MIT.
 
 ```
 npm install turbine-orm
