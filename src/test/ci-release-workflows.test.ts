@@ -175,7 +175,8 @@ describe('nightly publishes only the tested prerelease', () => {
       nightlyText,
       /^ {2}cancel-in-progress: \$\{\{ github\.event_name == 'schedule' \|\| github\.event\.workflow_run\.head_sha == github\.sha \}\}$/m,
     );
-    assert.doesNotMatch(prep, /^ {4}(?:permissions|environment):|secrets\.|continue-on-error:|npm publish/m);
+    assert.doesNotMatch(prep, /^ {4}(?:permissions|environment):/m);
+    assert.doesNotMatch(prep, /secrets\.|continue-on-error:|npm publish/);
     assert.doesNotMatch(prep, /^ {8}if:/m, 'preparation steps must not skip verification');
     assert.ok(
       prep.includes(
@@ -238,7 +239,8 @@ describe('nightly publishes only the tested prerelease', () => {
     const publish = job(nightly, 'publish-next');
     const text = publish.filter((l) => !/^\s*#/.test(l)).join('\n');
     assert.deepEqual(needs(publish), ['prepare-next']);
-    assert.doesNotMatch(text, /^ +(?:if|continue-on-error):|actions\/checkout@|npm (?:ci|install|run|pack)\b/m);
+    assert.doesNotMatch(text, /^ +(?:if|continue-on-error):/m);
+    assert.doesNotMatch(text, /actions\/checkout@|npm (?:ci|install|run|pack)\b/);
     assert.match(text, /^ {4}permissions:\n {6}id-token: write\n {4}environment: release$/m);
     assert.match(text, /^ {4}env:\n {6}npm_config_ignore_scripts: 'true'$/m);
     const pub = step(publish, 'Publish to npm with @next tag');
