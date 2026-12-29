@@ -15,7 +15,7 @@
     "lint-staged": "17.6.0",
     "marked": "17.0.1",
     "miniflare": "4.20260730.0",
-    "prisma": "7.10.1",
+    "prisma": "8.0.1",
     "tsx": "4.23.15"
   },
   "overrides": {
