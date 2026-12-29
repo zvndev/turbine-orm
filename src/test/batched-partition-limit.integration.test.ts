@@ -174,6 +174,26 @@ describe('batched partition-limit pushdown (live PostgreSQL)', () => {
     });
   });
 
+  it('does not fetch skipped posts or load their comments', async () => {
+    const args = {
+      orderBy: { id: 'asc' },
+      with: { posts: { orderBy: { id: 'asc' }, skip: 1, take: 1, with: { comments: { orderBy: { id: 'asc' } } } } },
+    } as const;
+    const expected = await db.table('users').findMany({ ...args, relationLoadStrategy: 'join' } as never);
+    const counts: number[] = [];
+    const record = (e: { rows: number }) => counts.push(e.rows);
+    db.$on('query', record);
+    try {
+      const users = await db.table('users').findMany({ ...args, relationLoadStrategy: 'batched' } as never);
+      assert.deepEqual(users, expected);
+      const posts = (users as Array<{ posts: { comments: unknown[] }[] }>).flatMap((u) => u.posts);
+      assert.ok(posts.length > 0);
+      assert.deepEqual(counts, [users.length, posts.length, posts.flatMap((p) => p.comments).length]);
+    } finally {
+      db.$off('query', record);
+    }
+  });
+
   it('a nested limited relation is pushed down at every level', async () => {
     const { batchedSql } = await parity('users', {
       orderBy: { id: 'asc' },

@@ -775,6 +775,18 @@ const sharedTemplateCaches = new WeakMap<
  */
 const txOptionsCache = new WeakMap<QueryInterfaceOptions, QueryInterfaceOptions>();
 
+// Share only the derived options (and thus templates), never a reader or its
+// transaction connection. A child must not inherit a client's default page size.
+const childOptionsCache = new WeakMap<QueryInterfaceOptions, QueryInterfaceOptions>();
+
+function childQueryOptions(options: QueryInterfaceOptions | undefined): QueryInterfaceOptions {
+  const cached = options && childOptionsCache.get(options);
+  if (cached) return cached;
+  const child = { ...options, defaultLimit: undefined, warnOnUnlimited: false };
+  if (options) childOptionsCache.set(options, child);
+  return child;
+}
+
 export function txQueryOptions(options: QueryInterfaceOptions | undefined): QueryInterfaceOptions {
   if (options === undefined) return { _txScoped: true };
   if (options._txScoped === true) return options;
@@ -1031,8 +1043,6 @@ export class QueryInterface<
 
   /** Per-table memo of batched-loader child readers (see {@link batchedChild}). */
   private readonly batchedChildCache = new Map<string, BatchedChildReader>();
-  /** The (option-invariant) options every batched child is built with. */
-  private batchedChildOptions?: QueryInterfaceOptions;
 
   /** True when this QI runs inside an active transaction (set via _txScoped option). */
   private readonly txScoped: boolean;
@@ -2495,6 +2505,12 @@ export class QueryInterface<
       quote: (name) => this.q(name),
       buildInClause: (expr, paramRef, negated) => this.inClause(expr, paramRef, negated),
       inClauseParam: (values) => this.inParam(values),
+      // Keep the old bound for custom list hooks unless they explicitly
+      // declare that a list uses one parameter regardless of its length.
+      expandsInLists:
+        this.dialect.expandsInLists ??
+        (this.dialect.buildInClause !== postgresDialect.buildInClause ||
+          this.dialect.inClauseParam !== postgresDialect.inClauseParam),
       paramPlaceholder: (index) => this.p(index),
       // Bound each relation follow-up per correlation key when the engine can
       // express it; absent leaves the loader on its client-side slice. Bound as
@@ -2513,6 +2529,8 @@ export class QueryInterface<
         this.dialect.capabilities.partitionLimitPushdown && this.dialect.buildPartitionLimit
           ? (input) => this.dialect.buildPartitionLimit!(input)
           : undefined,
+      // A custom hook may predate offsetPlaceholder and bind only the upper rank.
+      partitionOffset: this.dialect.buildPartitionLimit === postgresDialect.buildPartitionLimit,
       skipGlobalFilters: skip,
       // Query-level opt-in threaded onto every follow-up child `buildFindMany`,
       // so a batched load excludes/includes PII exactly as the join strategy.
@@ -2566,14 +2584,7 @@ export class QueryInterface<
   private batchedChild(table: string): BatchedChildReader {
     let child = this.batchedChildCache.get(table);
     if (!child) {
-      this.batchedChildOptions ??= { ...this.options, defaultLimit: undefined, warnOnUnlimited: false };
-      child = new QueryInterface<object>(
-        this.pool,
-        table,
-        this.schema,
-        [],
-        this.batchedChildOptions,
-      ) as unknown as BatchedChildReader;
+      child = new QueryInterface<object>(this.pool, table, this.schema, [], childQueryOptions(this.options));
       this.batchedChildCache.set(table, child);
     }
     return child;
@@ -5552,12 +5563,8 @@ export class QueryInterface<
         this.pool as unknown as { readonly?: boolean; capabilities?: unknown },
         state,
       );
-      return fn({
-        schema: this.schema,
-        // biome-ignore lint/suspicious/noExplicitAny: TransactionClient satisfies NestedWriteContext['tx'] at runtime
-        tx: unlockNestedWriteTx(tx as any, timeout),
-        scopedConnect: this.scopedConnect,
-      });
+      // biome-ignore lint/suspicious/noExplicitAny: TransactionClient satisfies NestedWriteContext['tx'] at runtime
+      return fn(this.nestedContext(unlockNestedWriteTx(tx as any, timeout)));
     });
   }
 
@@ -5569,9 +5576,15 @@ export class QueryInterface<
     // template cache is shared by options-object identity, so a fresh copy
     // rebuilt the SQL of every child statement of every nested write.
     const opts = txQueryOptions(this.options);
+    return this.nestedContext(unlockNestedWriteTx(this.makeTxProxy(pool, schema, middlewares, opts), timeout));
+  }
+
+  private nestedContext(tx: NestedWriteContext['tx']): NestedWriteContext {
     return {
-      schema,
-      tx: unlockNestedWriteTx(this.makeTxProxy(pool, schema, middlewares, opts), timeout),
+      schema: this.schema,
+      tx,
+      scopedConnect: this.scopedConnect,
+      batchChildren: this.dialect.supportsReturning && !this.middlewares.length && !this.globalFilters,
     };
   }
 

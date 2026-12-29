@@ -11,8 +11,8 @@ export function BenchLede() {
   const g = BENCH.geomean.overheadVsControl;
   return (
     <p className="bench-lede">
-      Turbine adds {overheadPercent(g.turbine).slice(1)} to the time of hand-written SQL. Drizzle adds{' '}
-      {overheadPercent(g.drizzle).slice(1)} and Prisma adds {overheadPercent(g.prisma).slice(1)}.
+      Turbine {BENCH.version} took {overheadPercent(g.turbine).slice(1)} longer than hand-written SQL. Drizzle took{' '}
+      {overheadPercent(g.drizzle).slice(1)} longer and Prisma took {overheadPercent(g.prisma).slice(1)} longer.
     </p>
   );
 }
@@ -40,25 +40,25 @@ export function BenchHighlights() {
     <ul className="bench-highlights">
       {vsPrisma.id === vsDrizzle.id ? (
         <li>
-          <strong>{ratio(vsPrisma.prisma / vsPrisma.turbine)}</strong> faster than Prisma and{' '}
-          <strong>{ratio(vsDrizzle.drizzle / vsDrizzle.turbine)}</strong> faster than Drizzle on {lower(vsPrisma)}
+          On {lower(vsPrisma)}, Prisma took <strong>{ratio(vsPrisma.prisma / vsPrisma.turbine)}</strong> as long as
+          Turbine and Drizzle took <strong>{ratio(vsDrizzle.drizzle / vsDrizzle.turbine)}</strong> as long.
         </li>
       ) : (
         <>
           <li>
-            <strong>{ratio(vsPrisma.prisma / vsPrisma.turbine)}</strong> faster than Prisma on {lower(vsPrisma)}
+            Prisma took <strong>{ratio(vsPrisma.prisma / vsPrisma.turbine)}</strong> as long as Turbine on {lower(vsPrisma)}.
           </li>
           <li>
-            <strong>{ratio(vsDrizzle.drizzle / vsDrizzle.turbine)}</strong> faster than Drizzle on {lower(vsDrizzle)}
+            Drizzle took <strong>{ratio(vsDrizzle.drizzle / vsDrizzle.turbine)}</strong> as long as Turbine on {lower(vsDrizzle)}.
           </li>
         </>
       )}
       <li>
-        <strong>{ratio(nested.drizzle / nested.turbine)}</strong> faster than Drizzle on {lower(nested)}, in one round
-        trip
+        Drizzle took <strong>{ratio(nested.drizzle / nested.turbine)}</strong> as long as Turbine on {lower(nested)}.
       </li>
       <li>
-        <strong>{ratio(net)}</strong> faster on a five-query dashboard {BENCH.latency.rtt[last]} ms from the database
+        At {BENCH.latency.rtt[last]} ms simulated latency, a five-query Drizzle transaction took{' '}
+        <strong>{ratio(net)}</strong> as long as a Turbine pipeline.
       </li>
     </ul>
   );

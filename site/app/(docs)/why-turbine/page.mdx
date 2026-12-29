@@ -1,43 +1,46 @@
-import { BENCH, SPEED_CLAIM } from '../../../lib/bench';
+import { BENCH, measuredOn } from '../../../lib/bench';
 
 export const g = BENCH.geomean.overheadVsControl;
 
 export const metadata = {
   title: 'Why Turbine',
   description:
-    'Why teams pick Turbine ORM: faster than Drizzle and Prisma, one dependency, built for AI agents, index advice in the CLI, and an easy move from Prisma.',
+    'Load nested data in one typed call, batch writes by primary key and inspect query plans. See how Turbine compares with Drizzle and Prisma on Postgres.',
   alternates: { canonical: '/why-turbine' },
 };
 
 # Why Turbine
 
-Turbine is the TypeScript ORM for Postgres that runs {SPEED_CLAIM}, installs one dependency, and writes correct queries in an AI agent's hands on the first try. Here is what that gets you.
+Load users, their posts and each post's comments with one typed `findMany`. Your editor knows the type of `users[0].posts[0].comments[0].body` from your schema and the fields you selected.
 
-## Faster than Drizzle and Prisma
+## Fewer queries for related rows
 
-Turbine turns each query into one parameterized SQL statement, nested relations included, and caches it by shape. There is no query engine between your code and Postgres.
+For reads, choose [`relationLoadStrategy: 'join'`](/relations) to get the whole tree in one SQL statement. The default, `'auto'`, can batch related rows instead, for example when a foreign key has no covering index.
 
-On the same data and the same connection pool, measured against hand-written `pg` queries:
+For writes, Turbine 0.96.1 connected **100 posts to one user** with one lookup and one update on the posts table. PostgreSQL and SQLite can do this for [simple `hasMany.connect` lists](/nested-writes) of distinct primary keys. Middleware, global filters and complex selectors keep the per-row behavior.
+
+## How Turbine compared with Drizzle and Prisma
+
+**{measuredOn()}.** These are geometric means across the {g.scenarios} scenarios with a hand-written `pg` control. Each library used the same data and pool settings.
 
 | | Turbine | Drizzle | Prisma |
 |---|---|---|---|
 | Time against hand-written SQL | **{g.turbine.toFixed(2)}x** | {g.drizzle.toFixed(2)}x | {g.prisma.toFixed(2)}x |
 
-A user with their posts and each post's comments comes back in one round trip, with no N+1 and no waterfall. Every number is reproducible from the repo, and the [benchmarks](/benchmarks) page publishes the scenarios Turbine loses too.
+The [benchmark report](/benchmarks) includes the individual timings, where Turbine lost, and separate checks for the 0.96.1 release.
 
-## One dependency, almost nothing to attack
+## One runtime dependency
 
 Turbine's `dependencies` field has one entry: `pg`, the Postgres driver you would install anyway.
 
 - **No engine binary, no WASM, no install scripts.** Nothing runs when you `npm install`.
-- **A security review fits in one line** of `package.json`.
 - **Published from CI with npm provenance.** Every release is the exact tarball that passed the test suite, signed back to the commit that built it.
 
 Fewer packages means fewer maintainers you are trusting and fewer places for a supply-chain attack to land.
 
 ## Built for AI agents
 
-Coding agents get Turbine right. With the bundled skill installed, agents wrote correct Turbine queries on the first try 97% of the time, up from 73% without it.
+In the [0.73.0 evaluation](https://github.com/zvndev/turbine-orm/blob/main/evals/AGENT-EVAL-0.73.0.md), Sonnet 5 passed 97% of query tasks on the first try with Turbine's bundled skill, up from 73% without it.
 
 ```bash
 npx turbine skill   # teaches your agent the query API
@@ -59,7 +62,7 @@ npx turbine doctor        # every unindexed foreign key, ranked by cost
 npx turbine doctor --fix  # writes the migration that adds them
 ```
 
-One missing index took a nested query [from 17.8 seconds to 62 ms](/migrate-from-prisma#before-anything-else-run-doctor). As of July 2026, no other TypeScript ORM's CLI gives missing-index advice.
+One missing index took a nested query [from 17.8 seconds to 62 ms](/migrate-from-prisma#before-anything-else-run-doctor).
 
 To see how Postgres runs a query, ask it directly:
 

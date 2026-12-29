@@ -334,8 +334,10 @@ export interface PartitionLimitInput {
    * the client-side slice instead of arriving here.
    */
   orderBy: readonly { column: string; direction: 'ASC' | 'DESC'; nulls?: 'FIRST' | 'LAST' }[];
-  /** SQL-ready placeholder for the bound (`$3`, `?`, …). */
+  /** SQL-ready placeholder for the inclusive upper rank (offset + limit). */
   limitPlaceholder: string;
+  /** SQL-ready placeholder for the exclusive lower rank, if pushed down. */
+  offsetPlaceholder?: string;
   /**
    * RAW name of the rank column the wrapper adds. It is part of the projection
    * (`SELECT <outer>.*`), so the CALLER must remove it from each raw row before
@@ -1182,6 +1184,8 @@ export interface Dialect {
    * for its shim to expand. Optional: defaults to the array itself.
    */
   inClauseParam?(values: unknown[]): unknown;
+  /** The driver expands a list to separate bind parameters at execution. */
+  readonly expandsInLists?: boolean;
 
   /**
    * Check a string about to be written to a column: return the refusal
@@ -1809,11 +1813,12 @@ export const postgresDialect: Dialect = {
     // that list admits no ties, so the outer sort cannot pick a different order
     // among the ranked rows than the rank did.
     const outerOrder = input.orderBy.length > 0 ? ` ORDER BY ${order(outer)}` : '';
+    const lower = input.offsetPlaceholder ? ` AND ${outer}.${rank} > ${input.offsetPlaceholder}` : '';
     return (
       `SELECT ${outer}.* FROM (SELECT ${inner}.*, ROW_NUMBER() OVER (PARTITION BY ` +
       `${inner}.${this.quoteIdentifier(input.partitionColumn)}${windowOrder}) AS ${rank} ` +
       `FROM (${input.innerSql}) AS ${inner}) AS ${outer} ` +
-      `WHERE ${outer}.${rank} <= ${input.limitPlaceholder}${outerOrder}`
+      `WHERE ${outer}.${rank} <= ${input.limitPlaceholder}${lower}${outerOrder}`
     );
   },
 

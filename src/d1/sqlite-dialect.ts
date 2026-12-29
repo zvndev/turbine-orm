@@ -393,6 +393,7 @@ export function createPortableSqliteDialect(options: PortableSqliteDialectOption
     // collation apply to each element, as they do to a bound operand. JSON has no
     // bytes, so a binary element travels as `{"b": "<hex>"}` and is decoded back
     // to a BLOB here (see sqliteInListJson).
+    expandsInLists: false,
     buildInClause(expr: string, paramRef: string, negated: boolean): string {
       return (
         `${expr} ${negated ? 'NOT IN' : 'IN'} ` +

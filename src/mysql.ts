@@ -1437,6 +1437,7 @@ export const mysqlDialect: Dialect = {
   // shim expands the placeholder into one per element when the statement runs
   // (see expandInLists). Each element binds as an equality operand does, so the
   // list compares under the column's own type and collation rules.
+  expandsInLists: true,
   buildInClause(expr: string, paramRef: string, negated: boolean): string {
     return `${expr} ${negated ? 'NOT IN' : 'IN'} (${paramRef})`;
   },

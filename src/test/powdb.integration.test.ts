@@ -682,9 +682,12 @@ const pbSchema: SchemaMetadata = {
   },
 };
 
-async function withPb(fn: (db: DB) => Promise<void>): Promise<void> {
+async function withPb(fn: (db: DB) => Promise<void>, scopedConnect = false): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), 'powdb-pb-'));
-  const db: DB = await turbinePowDB({ embedded: dir, syncMode: 'normal' }, pbSchema, { warnOnUnlimited: false });
+  const db: DB = await turbinePowDB({ embedded: dir, syncMode: 'normal' }, pbSchema, {
+    warnOnUnlimited: false,
+    scopedConnect,
+  });
   try {
     for (const stmt of powqlSchemaDDL(pbSchema)) await db.rawUnsafe(stmt);
     await fn(db);
@@ -818,6 +821,22 @@ describe('powdb integration: Phase B', () => {
       assert.ok(threw);
       assert.equal((await db.table('member').findMany({ where: { name: 'Zed' } })).length, 0);
     });
+  });
+
+  it('retains scopedConnect inside an explicit transaction', async () => {
+    await withPb(async (db) => {
+      const first = await db.table('member').create({ data: { name: 'A' } });
+      const second = await db.table('member').create({ data: { name: 'B' } });
+      const post = await db.table('ppost').create({ data: { title: 'One', memberId: first.id } });
+      await assert.rejects(
+        db.$transaction((tx: DB) =>
+          tx.table('member').update({ where: { id: second.id }, data: { posts: { connect: { id: post.id } } } }),
+        ),
+        /scopedConnect/,
+      );
+      const kept = await db.table('ppost').findUnique({ where: { id: post.id } });
+      assert.equal(kept.memberId, first.id);
+    }, true);
   });
 
   it('composite-key upsert, insert then update branch, exactly one row', async () => {

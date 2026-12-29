@@ -2,7 +2,7 @@
 
 **A Postgres ORM written from scratch. One dependency.**
 
-Turbine compiles typed queries straight to SQL. There is no query engine, no WASM, and nothing between your code and Postgres except `pg`: `dependencies` is literally one line. Nested relations resolve in one statement. The client is small enough for a Worker or a Lambda cold start, sits next to hand-written `pg` in the benchmarks, ships a read-only MCP server (twelve tools on PostgreSQL) so coding agents can work your schema safely, and includes the operational tooling (index advice, migration guards, PII projection) that usually lives in a paid cloud tier. MIT, and the engine seam is documented if you want to fork it.
+Turbine is a TypeScript ORM for Postgres. Load users, their posts and each post's comments in one typed call. Choose a single SQL statement or let Turbine batch related rows. A read-only MCP server (twelve tools on PostgreSQL) lets coding agents inspect your schema and preview the SQL a query would run. The only runtime dependency is `pg`. No engine binary, no WASM. MIT.
 
 ```
 npm install turbine-orm
@@ -20,12 +20,14 @@ Six reasons, each with the mechanism that makes it true:
 
 1. **One dependency.** `dependencies` is `{ "pg": "^8.15.0" }`. No engine binary, no WASM compiler, no adapter packages in lockstep. The optional engines and transports (SQLite, better-sqlite3, MySQL, SQL Server, libSQL, Cloudflare D1, Neon WebSocket and HTTP, PowDB, each API tiered Experimental in [STABILITY.md](STABILITY.md)) use optional peer dependencies, Node builtins or a Worker binding, installed only if you use them.
 2. **Written from scratch.** Turbine is not a layer over Knex or a query-builder library. Query compilation is plain string building with an FNV-1a shape fingerprint into a bounded LRU of SQL templates, so there is no plan cache to size and no compiler running on your event loop.
-3. **Nested relations in one statement.** A `with` clause compiles to correlated `json_agg` subqueries, so users with posts with comments is one round trip, typed end to end: `users[0].posts[0].comments[0].author.name` autocompletes with no annotation.
-4. **Faster than Drizzle and Prisma.** In the 0.92.0 run Drizzle took 1.5x as long as Turbine and Prisma 2.1x, by geometric mean, on a dedicated benchmark machine. The table is below; the losses are stated with the wins.
+3. **Nested reads without a query per parent.** Set `relationLoadStrategy: 'join'` for one SQL statement, or let the default `'auto'` strategy batch selected relations. Either way, `users[0].posts[0].comments[0].author.name` autocompletes without annotations.
+4. **Connect 100 posts with one lookup and one update.** In 0.96.1, a simple `hasMany.connect` with 100 distinct post IDs uses [two statements on the child table](https://github.com/zvndev/turbine-orm/blob/v0.96.1/src/test/nested-write-batch.test.ts). Parent queries and transaction control are separate. PostgreSQL and SQLite can batch these links; middleware, global filters and more complex selectors keep the per-row path. [Nested writes](https://turbineorm.dev/nested-writes).
 5. **Agents get a skill and typed tools, not a SQL prompt.** `npx turbine skill` installs a query-writing skill whose every claim is executed against a live database before release; `npx turbine mcp` exposes twelve read-only MCP tools for PostgreSQL, nine for SQLite and MySQL and eight for SQL Server, including a relation graph and a join-path finder that returns the `with` clause to write. Database-backed PostgreSQL tools use read-only transactions; [SQLite tools](docs/sqlite-tools.md) open native read-only files. PII-tagged columns are redacted before rows reach a model.
 6. **The dangerous operations ask first.** Destructive migration statements refuse to run without typed consent. `update`/`delete` with an empty `where` throws. Columns tagged `pii: true` are excluded from the emitted SQL's projections. `turbine doctor` reports missing FK indexes offline, no account, no telemetry.
 
 ## Benchmarks
+
+The timings below are for **0.92.0**. For 0.96.1, see the [relation tests and query counts](https://turbineorm.dev/benchmarks), including a many-to-many page checked against 32,001 tags.
 
 Measured **2026-10-15 against turbine-orm 0.92.0**, versus **Drizzle 0.45.3** (relational queries) and **Prisma 7.10.0** (`@prisma/adapter-pg`, `relationJoins` on), with a hand-written `pg` control arm. Run by the repository's [`benchmarks.yml`](.github/workflows/benchmarks.yml) workflow on a dedicated machine: AMD Ryzen 9 7950X host, 4-vCPU 16 GB Firecracker VM, client and PostgreSQL 17 (Docker) on the same VM over a Unix socket. PostgreSQL 17.11, Node v24.18.0, `pg` 8.23.1 under every arm. Same schema, same data (1K users, 10K posts, 50K comments), same pool config. Each figure is the median over 200 rounds with arm order rotated per round, taken as the median of 3 full runs.
 
@@ -52,7 +54,7 @@ What that run says:
 
 Full method, the extra scenarios, streaming, latency and the losses: [`benchmarks/RESULTS-0.92.0.md`](https://github.com/zvndev/turbine-orm/blob/main/benchmarks/RESULTS-0.92.0.md), or the charts at [turbineorm.dev/benchmarks](https://turbineorm.dev/benchmarks).
 
-Reproduce it on a fresh machine with `gh workflow run benchmarks.yml`, or locally with `benchmarks/run-round.sh` (see [`benchmarks/README.md`](benchmarks/README.md)).
+To run the current harness against a disposable database, see [benchmarks/README.md](https://github.com/zvndev/turbine-orm/blob/main/benchmarks/README.md).
 
 ## Quick Start
 
@@ -94,6 +96,7 @@ The API is Prisma-shaped: `findMany`, `findUnique`, `findFirst`, `create`, `upda
 ```typescript
 const users = await db.users.findMany({
   where: { orgId: 1 },
+  relationLoadStrategy: 'join',
   with: {
     posts: {
       with: { comments: true },
@@ -107,7 +110,7 @@ const users = await db.users.findMany({
 
 Per-relation `where`, `orderBy`, `limit`, `select`, and `omit` work at every depth. Many-to-many junction tables are auto-detected during `generate`, and a self-referencing FK (`users.manager_id` referencing `users.id`) gives you both directions, named `user` (to-one) and `users` (to-many) by default and renameable in `turbine.config.ts`. Relation filters (`some` / `every` / `none`) filter parents by their children.
 
-Four load strategies produce identical rows: `join` (one statement), `batched` (one flat follow-up per relation), `flatten` (LEFT JOIN for eligible to-one relations), and `auto` (the default: the join plan, falling back to batched per relation when the correlation column has no covering index). A differential fuzz suite holds `join`, `batched` and `auto` to byte-identical output on every release and nightly; `flatten` is held to the same parity by its own deterministic suite (`src/test/flatten-parity.integration.test.ts`). Details: [turbineorm.dev/relations](https://turbineorm.dev/relations).
+Choose a load strategy for your query: `join` (one statement), `batched` (follow-up queries across parents), `flatten` (LEFT JOIN for eligible to-one relations), and `auto` (the default: the join plan, with batching for unindexed lookups and some large to-one reads). A differential fuzz suite holds `join`, `batched` and `auto` to byte-identical output on every release and nightly; `flatten` is held to the same parity by its own deterministic suite (`src/test/flatten-parity.integration.test.ts`). Details: [turbineorm.dev/relations](https://turbineorm.dev/relations).
 
 ### Writes, including atomic operators
 
@@ -276,7 +279,7 @@ Going deep on one database means the parts other ORMs push to raw SQL are typed 
 
 ## Serverless and edge
 
-The core is driver-agnostic: hand any pg-compatible pool to `turbineHttp()` and Turbine runs on Vercel Edge, Cloudflare Workers, Deno Deploy, or anywhere else without TCP. For Neon, `turbine-orm/neon-ws` and `turbine-orm/neon-http` bind its WebSocket `Pool` and its `neon()` HTTP function with their own session rules ([WebSocket](docs/neon-websocket.md), [HTTP](docs/neon-http.md)); both are Experimental. The main entry's import graph is held under **156 kB brotli** (edge entry under **122 kB**) with `pg` external, enforced by `size-limit` in CI at those exact numbers; run `npm run size` for the current figure. MySQL generation emits exact column-local ENUM labels as literal unions and falls back to `string` when catalog labels may be damaged; see [typed ENUM generation](docs/mysql-enum-generation.md) for its boundaries and measured footprint.
+The core is driver-agnostic: hand any pg-compatible pool to `turbineHttp()` and Turbine runs on Vercel Edge, Cloudflare Workers, Deno Deploy, or anywhere else without TCP. For Neon, `turbine-orm/neon-ws` and `turbine-orm/neon-http` bind its WebSocket `Pool` and its `neon()` HTTP function with their own session rules ([WebSocket](docs/neon-websocket.md), [HTTP](docs/neon-http.md)); both are Experimental. The main entry's import graph is held under **157 kB brotli** (edge entry under **122 kB**) with `pg` external, enforced by `size-limit` in CI at those exact numbers; run `npm run size` for the current figure. MySQL generation emits exact column-local ENUM labels as literal unions and falls back to `string` when catalog labels may be damaged; see [typed ENUM generation](docs/mysql-enum-generation.md) for its boundaries and measured footprint.
 
 ```typescript
 import { Pool } from '@neondatabase/serverless';
@@ -384,7 +387,7 @@ It is also built to be extended rather than wrapped. All SQL generation routes t
 |---|---|---|---|---|---|
 | **Engine / runtime** | No engine binary (`pg` only) | Client + TS/WASM query compiler | No engine | No engine | Kysely as query runner; SQL built by MikroORM (v7) |
 | **Runtime deps** | 1 (`pg`) | `@prisma/client` + required driver adapter | 0 | 0 | `@mikro-orm/core` (0 deps) + a driver package |
-| **Main bundle (brotli)** | under 156 kB import graph (CI-enforced), `pg` external | ~1.6 MB client (TS/WASM compiler) | ~7 KB core | small | |
+| **Main bundle (brotli)** | under 157 kB import graph (CI-enforced), `pg` external | ~1.6 MB client (TS/WASM compiler) | ~7 KB core | small | |
 | **Studio** | Read-only by default | Full CRUD, cloud-hosted | Full CRUD; [Gateway](https://gateway.drizzle.team/) self-hosted, free | None | AdminJS integration guide (CRUD panel) |
 | **Error PII safety** | Keys only by default | Values in messages | Raw pg errors | Raw pg errors | |
 | **Migrations** | SQL-first, SHA-256 checksums | DSL-generated, shadow DB | SQL or Drizzle Kit | None | Generated by diffing entities against a snapshot or the database; TS/JS classes |
@@ -431,6 +434,8 @@ Stated so you do not find out three weeks in:
 - Runtime targets: [Next.js](https://github.com/zvndev/turbine-orm/tree/main/examples/nextjs/) · [Neon Edge](https://github.com/zvndev/turbine-orm/tree/main/examples/neon-edge/) · [Vercel Postgres](https://github.com/zvndev/turbine-orm/tree/main/examples/vercel-postgres/) · [Cloudflare Worker](https://github.com/zvndev/turbine-orm/tree/main/examples/cloudflare-worker/) · [Supabase](https://github.com/zvndev/turbine-orm/tree/main/examples/supabase/)
 
 ## Requirements
+
+For new deployments use Node.js 24 LTS and PostgreSQL 17 or 18. The compatibility floors below include older releases that no longer receive upstream fixes. Check the [Node.js](https://nodejs.org/en/about/previous-releases) and [PostgreSQL](https://www.postgresql.org/support/versioning/) support schedules when choosing a runtime.
 
 - Node.js ≥ 20 (the SQLite engine needs ≥ 22.5 for `node:sqlite`, and 22.16+ or 24+ for native streaming; SQLite CLI projects need 22.12+, and SQLite migration writes 24.10+)
 - PostgreSQL ≥ 14 tested; CI runs the integration suite against PostgreSQL 14, 15, 16, 17, and 18

@@ -7,7 +7,7 @@ on:
   # check. ci.yml's real gates ran in parallel, so a push that broke a real
   # Postgres could still ship to the @next tag before CI went red. Hanging the
   # publish off `workflow_run` makes every ci.yml gate a prerequisite while
-  # keeping this an on-push (per-commit) prerelease.
+  # keeping this an on-push prerelease for the latest validated main tip.
   workflow_run:
     workflows: ['CI']
     types: [completed]
@@ -21,44 +21,41 @@ on:
 # a nightly engine test can't cancel an in-flight publish).
 concurrency:
   group: publish-next-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A late completion for an older commit must not cancel the current publish.
+  cancel-in-progress: ${{ github.event_name == 'schedule' || github.event.workflow_run.head_sha == github.sha }}
 
-# Least privilege at the workflow level: the engine and fuzz jobs below run
-# the whole devDependency tree and write nothing. Only `publish-next` needs an
-# OIDC token (for the npm provenance attestation) and declares it on the job.
+# Preparation and engine tests get read-only repository access. Only
+# `publish-next` needs an OIDC token for the npm provenance attestation.
 permissions:
   contents: read
 
 jobs:
-  publish-next:
+  prepare-next:
     timeout-minutes: 30
     runs-on: ubuntu-latest
-    # A job-level block REPLACES the workflow-level one, so `contents` is
-    # restated. No `contents: write`: this job pushes no tag and creates no
-    # release, it publishes a prerelease and stops.
-    permissions:
-      contents: read
-      id-token: write
-    # The same protected environment as release.yml's publish job (it admits
-    # only a `v*` tag or `main`).
-    environment: release
+    outputs:
+      version: ${{ steps.pack.outputs.version }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
+      integrity: ${{ steps.pack.outputs.integrity }}
     # Only publish when a CI run on main SUCCEEDED. Not on the nightly schedule,
     # and never off a red, cancelled or skipped CI run. `head_branch` is checked
     # explicitly as well as in the trigger filter so a workflow_run replay from
-    # another branch can never publish.
+    # another branch can never publish. npm provenance records GITHUB_SHA,
+    # the default branch tip for workflow_run, not necessarily the tested SHA.
     if: >-
       github.event_name == 'workflow_run' &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.head_branch == 'main' &&
-      github.event.workflow_run.event == 'push'
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_sha == github.sha
     steps:
       # workflow_run runs against the default branch by default; check out the
       # exact commit CI validated so the published prerelease is that commit.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
 
-      # No `registry-url`, for the reason given in release.yml's publish job.
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 22
@@ -66,6 +63,17 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Set prerelease version
+        run: |
+          set -euo pipefail
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          # Semver rejects a numeric identifier with a leading zero.
+          if [[ "$SHORT_SHA" =~ ^0[0-9]+$ ]]; then SHORT_SHA=$(git rev-parse HEAD); fi
+          CURRENT=$(jq -er .version package.json)
+          NEXT_VERSION="${CURRENT}-next.${SHORT_SHA}"
+          npm version "$NEXT_VERSION" --no-git-tag-version
+          echo "NEXT_VERSION=$NEXT_VERSION" >> "$GITHUB_ENV"
 
       - name: Lint
         run: npm run lint
@@ -79,14 +87,78 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Set prerelease version
+      # Let prepack strip prepare here. The smoke installs this exact archive
+      # and exercises the published entry points under both import and require.
+      - name: Pack and test the prerelease
+        id: pack
         run: |
-          # Use short SHA for unique prerelease identifier
-          SHORT_SHA=$(git rev-parse --short HEAD)
-          CURRENT=$(jq -r .version package.json)
-          NEXT_VERSION="${CURRENT}-next.${SHORT_SHA}"
-          npm version "$NEXT_VERSION" --no-git-tag-version
-          echo "Publishing turbine-orm@${NEXT_VERSION} as @next"
+          set -euo pipefail
+          PACKED=$(npm pack --silent | tail -1)
+          TARBALL="$RUNNER_TEMP/turbine-orm-next.tgz"
+          mv "$PACKED" "$TARBALL"
+          tar -xzOf "$TARBALL" package/package.json | jq -e --arg version "$NEXT_VERSION" '
+            .name == "turbine-orm" and .version == $version and
+            (.scripts | (has("prepare") or has("preinstall") or has("install") or has("postinstall")) | not)
+          ' || { echo "::error::Unexpected prerelease manifest or install scripts"; exit 1; }
+          SHA256=$(sha256sum "$TARBALL" | cut -d' ' -f1)
+          INTEGRITY="sha512-$(openssl dgst -sha512 -binary "$TARBALL" | base64 -w0)"
+          node scripts/check-pg-floor.mjs "$TARBALL"
+          {
+            echo "version=$NEXT_VERSION"
+            echo "sha256=$SHA256"
+            echo "integrity=$INTEGRITY"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: next-tarball
+          path: ${{ runner.temp }}/turbine-orm-next.tgz
+          if-no-files-found: 'error'
+          retention-days: 7
+
+  # A skipped or failed preparation skips this job too. No checkout or install:
+  # npm publishes the downloaded .tgz directly, without repacking a directory.
+  publish-next:
+    needs: prepare-next
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    environment: release
+    env:
+      npm_config_ignore_scripts: 'true'
+    steps:
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: next-tarball
+          path: ${{ runner.temp }}/next-package
+      - name: Verify the tested prerelease
+        env:
+          TARBALL: ${{ runner.temp }}/next-package/turbine-orm-next.tgz
+          TESTED_SHA256: ${{ needs.prepare-next.outputs.sha256 }}
+          TESTED_INTEGRITY: ${{ needs.prepare-next.outputs.integrity }}
+          NEXT_VERSION: ${{ needs.prepare-next.outputs.version }}
+        run: |
+          set -euo pipefail
+          ACTUAL=$(sha256sum "$TARBALL" | cut -d' ' -f1)
+          if [ "$ACTUAL" != "$TESTED_SHA256" ]; then
+            echo "::error::Downloaded prerelease does not match the tested sha256."
+            exit 1
+          fi
+          INTEGRITY="sha512-$(openssl dgst -sha512 -binary "$TARBALL" | base64 -w0)"
+          if [ "$INTEGRITY" != "$TESTED_INTEGRITY" ]; then
+            echo "::error::Downloaded prerelease does not match the tested npm integrity."
+            exit 1
+          fi
+          TAR_VERSION=$(tar -xzOf "$TARBALL" package/package.json | jq -er '.version')
+          if [ "$TAR_VERSION" != "$NEXT_VERSION" ]; then
+            echo "::error::Expected prerelease $NEXT_VERSION, found $TAR_VERSION."
+            exit 1
+          fi
+          echo "TARBALL=$TARBALL" >> "$GITHUB_ENV"
 
       # Publishes with the NPM_TOKEN secret. npm allows one trusted publisher per
       # package and it belongs to release.yml, so this job cannot use OIDC. The
@@ -96,10 +168,29 @@ jobs:
       - name: Publish to npm with @next tag
         run: |
           set -euo pipefail
+          # npm, not the shell, must expand this variable when reading the file.
+          # shellcheck disable=SC2016
           printf '//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n' > "$RUNNER_TEMP/publish.npmrc"
-          NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/publish.npmrc" npm publish --tag next --provenance --access public
+          export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/publish.npmrc"
+          npm publish "$TARBALL" --tag next --provenance --access public --ignore-scripts
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: Verify registry integrity
+        env:
+          NEXT_VERSION: ${{ needs.prepare-next.outputs.version }}
+          TESTED_INTEGRITY: ${{ needs.prepare-next.outputs.integrity }}
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 12); do
+            STORED=$(npm view "turbine-orm@$NEXT_VERSION" dist.integrity --prefer-online 2>/dev/null || true)
+            [ -n "$STORED" ] && break
+            sleep 10
+          done
+          if [ -z "$STORED" ] || [ "$STORED" != "$TESTED_INTEGRITY" ]; then
+            echo "::error::Registry integrity for turbine-orm@$NEXT_VERSION does not match the tested prerelease."
+            exit 1
+          fi
 
   # Candidate integration only: this narrow timeout smoke cannot certify an
   # engine. Launch after checkout so readiness failures retain logs/evidence.

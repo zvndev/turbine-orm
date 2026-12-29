@@ -7,7 +7,7 @@ export const metadata = {
 
 # Relations
 
-Turbine infers relations from foreign keys. Declare them in `defineSchema()` or let `npx turbine generate` read them, then load related rows with `with`, in one SQL statement by default.
+Turbine infers relations from foreign keys. Declare them in `defineSchema()` or let `npx turbine generate` read them, then load related rows with `with`. Use `'join'` for one SQL statement or let the default `'auto'` strategy batch selected relations.
 
 ## One-to-many (hasMany)
 
@@ -244,7 +244,7 @@ users[0]._count.posts; // 12
 |---|---|---|
 | `'auto'` (default) | `'join'`, moving individual relations to `'batched'` by the rules below | Almost always |
 | `'join'` | One statement; each relation is a correlated JSON subquery | One round trip matters most |
-| `'batched'` | The base query, then one `WHERE fk = ANY($1)` query per relation | Unindexed foreign keys, huge child sets |
+| `'batched'` | The base query, then follow-up queries that load related rows across parents | Unindexed foreign keys, huge child sets |
 | `'flatten'` | One statement; eligible to-one relations become a `LEFT JOIN` | Many parents loading a to-one relation |
 
 The default plan for `db.posts.findMany({ limit: 1000, with: { user: true } })` is one statement:
@@ -292,8 +292,9 @@ const db = turbine({ connectionString: process.env.DATABASE_URL, autoRoundTripMs
 
 ### `'batched'`
 
-- Each level of relations adds a round trip. At 1 ms of round trip `'join'` already wins on small reads, so benchmark on a link like production ([numbers](/benchmarks)).
-- A per-relation `limit` still applies per parent. Inside `$transaction`, the follow-ups see the transaction's writes.
+- Batched reads use additional round trips. Compare them with `'join'` at the latency you expect in production ([measurements](/benchmarks)).
+- A per-relation `limit` and `offset` apply per parent. For a page ordered by ordinary columns that uniquely identify each row, PostgreSQL filters both ends of the page in the database. When Turbine has to slice the results itself, it does so before loading the next level of relations.
+- Many-to-many reads follow the junction links in database order, even when more than 32,000 target keys are involved. Inside `$transaction`, follow-ups see the transaction's writes.
 - Composite-key relations throw `UnsupportedFeatureError` ([E017](/errors#e017)). Use `'join'` for those.
 
 ### `'flatten'`: to-one relations as a LEFT JOIN

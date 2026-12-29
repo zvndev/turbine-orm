@@ -3,9 +3,8 @@ import { Marker } from './Marker';
 
 /**
  * The page's lead chart: each library's time per query as a multiple of the
- * same query written by hand, laid out like a race timing tower. The grey part
- * of every bar is the SQL itself, which every library has to run; the coloured
- * part is what the library adds on top.
+ * hand-written control. The gap includes differences in the generated SQL,
+ * the driver's decoding work and the library itself.
  */
 export function GapTower() {
   const g = BENCH.geomean.overheadVsControl;
@@ -62,10 +61,10 @@ export function GapTower() {
       </div>
       <figcaption className="bench-key">
         <span>
-          <i className="bench-key-sql" /> the SQL itself, the same for everyone
+          <i className="bench-key-sql" /> hand-written pg baseline
         </span>
         <span>
-          <i className="bench-key-over" /> what the library adds
+          <i className="bench-key-over" /> time above baseline
         </span>
         <span className="bench-key-note">Geometric mean of {g.scenarios} scenarios with a hand-written control.</span>
       </figcaption>

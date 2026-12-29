@@ -141,6 +141,7 @@ An omitted hook falls back to the PostgreSQL behavior.
 |---|---|
 | `castAggregate` | There is no `::` cast (SQLite) |
 | `buildInClause` + `inClauseParam` | There are no array parameters. Override both or neither. |
+| `expandsInLists` | Set to `true` when the driver expands a list into individual placeholders, or `false` for one array or JSON parameter. Turbine assumes expansion for custom list hooks that omit this flag. This keeps ordered many-to-many reads within the same key budget as other batched reads. |
 | `escapeLikePattern` + `likeEscapeCharacter` | `LIKE` needs other escaping (SQL Server's `[`, MySQL's `!`) |
 | `buildLimitOffset`, `buildUpdateStatement`, `buildDeleteStatement` | The statement shape differs (SQL Server's `OFFSET ... FETCH` and mid-statement `OUTPUT`) |
 | `buildRelationSubquery` | JSON aggregation cannot use the primitives (SQL Server's `FOR JSON PATH`) |

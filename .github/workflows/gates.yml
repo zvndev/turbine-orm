@@ -1538,6 +1538,26 @@ jobs:
         run: npm audit --audit-level=high
         continue-on-error: true
 
+  # The site is a standalone package. Its tests and production dependencies
+  # are not covered by the root install, and neither check needs a deployment.
+  site:
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - name: Audit production dependencies (blocking)
+        run: npm audit --omit=dev --audit-level=high
+
   error-codes:
     timeout-minutes: 15
     runs-on: ubuntu-latest
@@ -1634,6 +1654,7 @@ jobs:
       - quickstart-smoke
       - examples-smoke
       - security
+      - site
       - error-codes
       - verify-skill
     steps:
@@ -1645,8 +1666,8 @@ jobs:
           # Anti-vacuous: an empty or unparseable `needs` object would otherwise
           # report success while checking nothing.
           count=$(echo "$RESULTS" | jq 'length')
-          if [ "$count" -lt 22 ]; then
-            echo "gates-ok saw $count dependencies, expected at least 22" >&2
+          if [ "$count" -lt 23 ]; then
+            echo "gates-ok saw $count dependencies, expected at least 23" >&2
             exit 1
           fi
           failed=$(echo "$RESULTS" | jq -r 'to_entries[] | select(.value.result != "success") | "\(.key): \(.value.result)"')

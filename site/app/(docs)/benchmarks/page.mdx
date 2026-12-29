@@ -16,11 +16,21 @@ import { BenchLede, BenchHighlights, MeasuredOn, NetworkTable, StreamBars } from
 export const metadata = {
   title: 'Benchmarks',
   description:
-    'Turbine ORM against Drizzle, Prisma and hand-written SQL on PostgreSQL: overhead, every scenario, latency, streaming, where Turbine loses, and how to rerun the suite.',
+    'Query counts and pagination tests for Turbine 0.96.1, plus the dated PostgreSQL comparison with Drizzle, Prisma and hand-written SQL.',
   alternates: { canonical: '/benchmarks' },
 };
 
 # Benchmarks
+
+## What changed in 0.96.1
+
+These tests count statements and verify the rows returned. They do not measure elapsed time.
+
+- **100 posts, one lookup and one update.** The [SQLite test](https://github.com/zvndev/turbine-orm/blob/v0.96.1/src/test/nested-write-batch.test.ts) connects 100 distinct post IDs to one user and counts just the statements on the posts table. Parent queries and transaction control are separate. [PostgreSQL also batches simple primary keys](https://github.com/zvndev/turbine-orm/blob/v0.96.1/src/test/nested-write-integration.test.ts). Middleware, global filters and more complex selectors keep the [per-row path](/nested-writes).
+- **The right top three out of 32,001 tags.** In the [many-to-many test](https://github.com/zvndev/turbine-orm/blob/v0.96.1/src/test/batched-many-to-many.test.ts), the highest ID falls just beyond the old 32,000-key boundary. Ordered by descending ID, `auto`, `batched` and `join` all return 32,001, 32,000 and 31,999, in that order.
+- **No comments for skipped posts.** In the [PostgreSQL pagination test](https://github.com/zvndev/turbine-orm/blob/v0.96.1/src/test/batched-partition-limit.integration.test.ts), the batched loader skips the first post per user and takes the next one. Only posts on that page and their comments travel back to the client.
+
+## Historical timing comparison
 
 <MeasuredOn />
 
@@ -30,7 +40,7 @@ export const metadata = {
 
 <BenchHighlights />
 
-Each library runs the same queries as a hand-written `pg` control, on the same data, in the same rounds. It sends the same SQL with no ORM in between, so the distance from it is what each library costs you.
+In the {BENCH.version} run, the ORMs and the hand-written `pg` control used the same data and ran in the same rounds. The SQL and decoding work could differ. The chart above summarizes the {BENCH.geomean.overheadVsControl.scenarios} scenarios with a control.
 
 ## Every scenario
 
@@ -38,9 +48,9 @@ Each library runs the same queries as a hand-written `pg` control, on the same d
 
 <ScenarioChart />
 
-## Over a network, the gap grows
+## Five queries over a simulated network
 
-On a local socket every query is cheap and the differences are the libraries' own CPU time. In production the database is milliseconds away, and round trips decide the result. A five-query dashboard shows it: Turbine's `pipeline()` sends all five queries in one round trip, and a transaction sends about seven.
+For a five-query dashboard, Turbine's `pipeline()` sent all five queries in one round trip. The Drizzle and Prisma transactions in this comparison used about seven round trips each.
 
 <LatencyChart />
 
@@ -62,9 +72,9 @@ On a local socket every query is cheap and the differences are the libraries' ow
 
 ## Where Turbine loses
 
-- **Deep pagination.** A sorted 20-row page at offset 9,000 takes {ms(BENCH.deepPagination.turbine)} ms on Turbine, {ms(BENCH.deepPagination.drizzle)} on Drizzle and {ms(BENCH.deepPagination.prisma)} on Prisma. Turbine names its prepared statements, and PostgreSQL gives a named statement a generic plan that cannot see the bound offset. Set [`forceCustomPlan: true`](/relations#a-per-query-lever-forcecustomplan) on that query and it runs in {ms(BENCH.deepPagination.turbineForceCustomPlan)} ms.
+- **Deep pagination.** The offset-9,000 query took {ms(BENCH.deepPagination.turbine)} ms on Turbine, {ms(BENCH.deepPagination.drizzle)} on Drizzle and {ms(BENCH.deepPagination.prisma)} on Prisma. With [`forceCustomPlan: true`](/relations#a-per-query-lever-forcecustomplan), Turbine took {ms(BENCH.deepPagination.turbineForceCustomPlan)} ms. This was a top-level query, separate from the nested pages tested in 0.96.1.
 - **Per-row streaming against Drizzle 1.0.** `findManyStream` takes {ms(perRow.median)} ms against the release candidate's {ms(rc.median)}. Use `findManyStreamBatches` when you don't need rows one at a time.
-- **`relationLoadStrategy: 'batched'` over a network.** It is fast on a local socket and slower once the database is a network hop away, because it spends a round trip per relation. The default, `'auto'`, uses the join.
+- **Batched relations over a network.** Follow-up queries add round trips. Use `'join'` to request a single SQL statement. The default, `'auto'`, can [batch selected relations](/relations).
 - **Ties.** Scenarios marked *tie*, mostly single-row writes, are too close to call between Turbine and Drizzle across runs.
 
 ## How it is measured
@@ -79,16 +89,17 @@ On a local socket every query is cheap and the differences are the libraries' ow
 
 ## Run it yourself
 
-From the repository root, against any PostgreSQL database:
+To try the current harness, use a fresh, disposable PostgreSQL database. The seed script replaces data. Start at the repository root:
 
 ```bash
 createdb turbine_bench
 export DATABASE_URL="postgresql:///turbine_bench?host=/tmp"
 
-npm install && npm run build      # the harnesses import the built package
-cd benchmarks && npm install && npx prisma generate
+npm ci && npm run build           # the harnesses import the built package
+cd benchmarks && npm ci && npx prisma generate
 npx tsx seed-neon.ts
-cd .. && node dist/cli/index.js generate && cd benchmarks
+psql "$DATABASE_URL" -c ANALYZE
+(cd .. && node dist/cli/index.js generate --out generated/turbine)
 
 npx tsx bench-interleaved.ts      # core scenarios
 npx tsx bench-extended.ts         # more scenarios
@@ -97,4 +108,4 @@ npx tsx bench-latency.ts          # simulated round-trip times
 npx tsx bench-network.ts          # a real link: use a direct, non-pooler endpoint
 ```
 
-Or run the whole round on a fresh machine with `gh workflow run benchmarks.yml`, which uploads every log and the results file as an artifact. Expect this shape on a local socket, and a flatter one on a remote database, where the round trip dominates. The full write-up, with per-run figures: <a href={`https://github.com/zvndev/turbine-orm/blob/main/benchmarks/RESULTS-${BENCH.version}.md`}><code>{`RESULTS-${BENCH.version}.md`}</code></a>.
+These commands measure your checkout. For the original versions, environment and per-run figures, see <a href={`https://github.com/zvndev/turbine-orm/blob/main/benchmarks/RESULTS-${BENCH.version}.md`}><code>{`RESULTS-${BENCH.version}.md`}</code></a>.

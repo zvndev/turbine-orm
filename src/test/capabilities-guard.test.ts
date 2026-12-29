@@ -137,6 +137,18 @@ describe('every engine dialect states its own capabilities', () => {
       });
     }
   });
+
+  it('pins list expansion without advertising a default on the base dialect', () => {
+    // A false flag on postgresDialect would also be inherited by legacy
+    // adapters that override its list hooks and expand their parameters.
+    assert.deepEqual(Object.fromEntries(Object.entries(ENGINES).map(([name, d]) => [name, d.expandsInLists])), {
+      postgresql: undefined,
+      sqlite: false,
+      mysql: true,
+      mssql: false,
+      powdb: undefined,
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------

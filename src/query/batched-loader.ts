@@ -130,6 +130,8 @@ export interface RelationLoadContext {
   buildInClause: (expr: string, paramRef: string, negated: boolean) => string;
   /** The single bound value for an `IN` list (PG: the array as-is). */
   inClauseParam: (values: unknown[]) => unknown;
+  /** The driver expands a list to one placeholder per element. */
+  expandsInLists?: boolean;
   /** Placeholder for a 1-indexed parameter position (PG: `$n`). */
   paramPlaceholder: (index: number) => string;
   /**
@@ -170,6 +172,8 @@ export interface RelationLoadContext {
    * {@link boundedChildQuery}.
    */
   buildPartitionLimit?: (input: PartitionLimitInput) => string;
+  /** This wrapper also implements the exclusive lower rank. */
+  partitionOffset?: boolean;
 }
 
 /**
@@ -777,13 +781,6 @@ function relationPage(options: WithOptions, table: string): { limit?: number; of
   };
 }
 
-/** One parent's window of its own related rows. */
-function pageOf<R>(rows: R[], page: { limit?: number; offset?: number }): R[] {
-  if (page.limit === undefined && !page.offset) return rows;
-  const start = page.offset ?? 0;
-  return rows.slice(start, page.limit === undefined ? undefined : start + page.limit);
-}
-
 /**
  * hasMany / hasOne / belongsTo: one follow-up `SELECT ... WHERE childKey = ANY($1)`
  * (chunked), grouped by the correlation key and attached (array vs single-or-null).
@@ -818,9 +815,9 @@ async function loadToOneOrMany(
   const childKeyField = targetMeta.reverseColumnMap[childKeyCol] ?? childKeyCol;
 
   assertCorrelationKeyProjected(parents, parentKeyField, relName, ctx.parentMeta.name);
-  const keys = uniqueKeys(parents, parentKeyField);
   const single = rel.type === 'belongsTo' || rel.type === 'hasOne';
   const page = single ? {} : relationPage(options, ctx.parentMeta.name);
+  const keys = page.limit === 0 ? [] : uniqueKeys(parents, parentKeyField);
 
   // The follow-up must project the child correlation key even if the caller's
   // select/omit excluded it; strip it back off afterwards so the shape matches join.
@@ -842,6 +839,7 @@ async function loadToOneOrMany(
   // the limit keeps. See {@link partitionOrderBy} and {@link boundedChildQuery}.
   const windowOrder = single || page.limit === undefined ? null : partitionOrderBy(targetMeta, options.orderBy);
   const pushDownLimit = windowOrder !== null && ctx.buildPartitionLimit !== undefined;
+  const pushedOffset = pushDownLimit && ctx.partitionOffset ? page.offset : undefined;
   // THE ONE PII EXCEPTION IN THE READ PATH, recorded here because the contract
   // in schema.ts says a PII column is excluded from every default projection
   // "at the SQL level". Ordering a LIMITED relation by a PII column force-adds
@@ -882,9 +880,7 @@ async function loadToOneOrMany(
   // but the child query still COMPILES, because compiling is where the
   // caller's select/omit/where/orderBy names are validated and the join plan
   // validates them regardless of data. Skipping this made a typo'd child
-  // select throw or pass based on which rows the base query matched. Cost:
-  // one SQL string build (the child is a fresh QueryInterface with its own
-  // template LRU, so this is a build, not a cache hit); nothing executes.
+  // select throw or pass based on which rows the base query matched.
   if (keys.length === 0) buildChunk([]);
 
   const chunks: unknown[][] = [];
@@ -899,15 +895,35 @@ async function loadToOneOrMany(
     chunks.map(async (chunk) => {
       const deferred = buildChunk(chunk);
       const bounded = pushDownLimit
-        ? // The first offset + limit rows of each parent; the slice below drops the offset.
-          boundedChildQuery(ctx, deferred, childKeyCol, windowOrder ?? [], (page.offset ?? 0) + (page.limit as number))
+        ? boundedChildQuery(
+            ctx,
+            deferred,
+            childKeyCol,
+            windowOrder,
+            (page.offset ?? 0) + (page.limit as number),
+            pushedOffset,
+          )
         : deferred;
       const result = await ctx.exec(bounded.sql, bounded.params, bounded.preparedName);
       if (bounded !== deferred) stripRankColumn(result);
       return deferred.transform(result) as Record<string, unknown>[];
     }),
   );
-  const allChildren: Record<string, unknown>[] = chunkResults.flat();
+  const allChildren = chunkResults.flat();
+  assertCorrelationKeyProjected(allChildren, childKeyField, relName, targetMeta.name);
+  const byKey = groupBy(allChildren, childKeyField);
+  // Page before recursing: even on a dialect without a window wrapper we
+  // should never load grandchildren of rows the caller will not receive.
+  const start = pushedOffset ? 0 : (page.offset ?? 0);
+  let trimmed = false;
+  if (start || page.limit !== undefined) {
+    const end = start + (page.limit ?? Infinity);
+    for (const [key, bucket] of byKey) {
+      if (!start && bucket.length <= end) continue;
+      byKey.set(key, bucket.slice(start, end));
+      trimmed = true;
+    }
+  }
 
   // Recurse for nested `with` BEFORE stripping keys (children carry their own
   // keys). Recursion runs even with zero children: it is the validation walk
@@ -916,7 +932,7 @@ async function loadToOneOrMany(
   if (options.with) {
     await loadRelationsBatched(
       { ...ctx, parentMeta: targetMeta },
-      allChildren,
+      trimmed ? Array.from(byKey.values()).flat() : allChildren,
       options.with as WithClause,
       timeout,
       depth + 1,
@@ -924,20 +940,9 @@ async function loadToOneOrMany(
     );
   }
 
-  // Symmetric to the parent-side assertion above. If the CHILD key were ever
-  // missing, `groupBy` would bucket every child under the string "undefined",
-  // no parent would match, and the relation would come back empty just as
-  // silently. `includeKeysForBatching` makes that unreachable, which is exactly
-  // what was true of the parent side until this week.
-  assertCorrelationKeyProjected(allChildren, childKeyField, relName, targetMeta.name);
-  const byKey = groupBy(allChildren, childKeyField);
   for (const parent of parents) {
     const bucket = byKey.get(keyOf(parent[parentKeyField])) ?? [];
-    if (single) {
-      parent[relName] = bucket[0] ?? null;
-    } else {
-      parent[relName] = pageOf(bucket, page);
-    }
+    parent[relName] = single ? (bucket[0] ?? null) : bucket;
   }
 
   stripFields(allChildren, proj.strip);
@@ -991,6 +996,7 @@ function boundedChildQuery(
   partitionColumn: string,
   orderBy: readonly { column: string; direction: 'ASC' | 'DESC'; nulls?: 'FIRST' | 'LAST' }[],
   limit: number,
+  offset?: number,
 ): Deferred {
   const wrap = ctx.buildPartitionLimit;
   if (!wrap) return deferred;
@@ -999,11 +1005,12 @@ function boundedChildQuery(
     partitionColumn,
     orderBy,
     limitPlaceholder: ctx.paramPlaceholder(deferred.params.length + 1),
+    offsetPlaceholder: offset ? ctx.paramPlaceholder(deferred.params.length + 2) : undefined,
     rankColumn: PARTITION_RANK_COLUMN,
   });
   return {
     sql,
-    params: [...deferred.params, limit],
+    params: offset ? [...deferred.params, limit, offset] : [...deferred.params, limit],
     preparedName: deferred.preparedName ? boundedPreparedName(sql) : deferred.preparedName,
     transform: deferred.transform,
   };
@@ -1065,12 +1072,9 @@ async function loadManyToMany(
   // naturally (zero junction chunks, zero target chunks), and the compile-only
   // build further down still validates the caller's names, same rule as the
   // to-one/to-many loader.
-  const parentKeys = uniqueKeys(parents, parentRefField);
+  const parentKeys = page.limit === 0 ? [] : uniqueKeys(parents, parentRefField);
 
-  // (1) Junction rows: sourceKeyVal → [targetKeyVal]. Raw SQL through the caller's
-  // executor (the junction table needs no child relations, so no child reader).
-  const targetsBySource = new Map<string, unknown[]>();
-  const targetValSet = new Set<unknown>();
+  // (1) Only source keys can be chunked freely: each parent belongs to one chunk.
   const jTable = ctx.quote(through.table);
   const jSource = ctx.quote(sourceJCol);
   const jTarget = ctx.quote(targetJCol);
@@ -1086,17 +1090,6 @@ async function loadManyToMany(
       return ctx.exec(sql, params);
     }),
   );
-  for (const { rows } of jResults) {
-    for (const row of rows as Record<string, unknown>[]) {
-      const sv = keyOf(row.s);
-      const tv = row.t;
-      if (tv == null) continue;
-      const bucket = targetsBySource.get(sv);
-      if (bucket) bucket.push(tv);
-      else targetsBySource.set(sv, [tv]);
-      targetValSet.add(tv);
-    }
-  }
 
   // (2) Target rows by PK, honouring the relation's own where/select/omit/orderBy.
   // Plus the keys the target's own nested relations need, same rule and same
@@ -1111,81 +1104,127 @@ async function loadManyToMany(
     defaultProjectionFields(targetMeta, ctx.includePii),
   );
   const child = ctx.makeChild(rel.to);
-  const buildTargetChunk = (chunk: unknown[]) =>
+  const build = (where: Record<string, unknown>) =>
     child.buildFindMany({
-      where: mergeChildWhere(options.where, targetPkField, chunk),
+      where,
       select: proj.select,
       omit: proj.omit,
       orderBy: options.orderBy,
       skipGlobalFilters: ctx.skipGlobalFilters,
       includePii: ctx.includePii,
     });
-  const targetVals = [...targetValSet];
-  // Compile-only when there is nothing to fetch: validation of the caller's
-  // names lives in the build, and it must not depend on whether any junction
-  // row matched (same rule as the to-one/to-many loader).
-  if (targetVals.length === 0) buildTargetChunk([]);
-  const tChunks: unknown[][] = [];
-  for (let i = 0; i < targetVals.length; i += MAX_RELATION_KEYS) {
-    tChunks.push(targetVals.slice(i, i + MAX_RELATION_KEYS));
-  }
-  const tResults = await Promise.all(
-    tChunks.map(async (chunk) => {
-      const deferred = buildTargetChunk(chunk);
-      const result = await ctx.exec(deferred.sql, deferred.params, deferred.preparedName);
-      return deferred.transform(result) as Record<string, unknown>[];
-    }),
-  );
-  const targetsInOrder: Record<string, unknown>[] = tResults.flat();
 
-  // Nested `with` on the target rows (before stripping their PK). Runs even
-  // with zero targets: it is the validation walk for the deeper levels.
+  // Each parent's targets must share a database sort, including collation,
+  // NULLs and any page tiebreaker. Only unordered reads can concatenate chunks.
+  const ordered = page.limit !== undefined || page.offset !== undefined || orderByEntries(options.orderBy).length > 0;
+  const bySource = ordered && ctx.expandsInLists && jResults.length > 0;
+  type Row = Record<string, unknown>;
+  type Bucket = { skip: number; rows: Row[] };
+  const buckets = new Map<string, Bucket>();
+  const retained: Row[] = [];
+  // Only independent source chunks can fetch the same target more than once.
+  const shared = bySource && jResults.length > 1 ? new Map<string, Row>() : undefined;
+  const loadTargets = async (junctions: PgCompatQueryResult[], sources?: unknown[]) => {
+    // Invert the links once. Duplicate junction rows count once, as before.
+    const links = new Map<string, Set<Bucket>>();
+    const keys: unknown[] = [];
+    for (const { rows } of junctions) {
+      for (const { s, t } of rows) {
+        if (t == null) continue;
+        const source = keyOf(s);
+        let bucket = buckets.get(source);
+        if (!bucket) {
+          bucket = { skip: page.offset ?? 0, rows: [] };
+          buckets.set(source, bucket);
+        }
+        const target = keyOf(t);
+        let linked = links.get(target);
+        if (!linked) {
+          linked = new Set();
+          links.set(target, linked);
+          keys.push(t);
+        }
+        linked.add(bucket);
+      }
+    }
+
+    // Still compile on an empty page to validate projections, where and orderBy.
+    const byKey = (chunk: unknown[]) => build(mergeChildWhere(options.where, targetPkField, chunk));
+    if (!keys.length) {
+      byKey([]);
+      return;
+    }
+    const queries: Deferred[] = [];
+    if (sources && keys.length > MAX_RELATION_KEYS) {
+      // MySQL expands each IN element to a placeholder. Bind the already
+      // bounded parent set instead, letting the junction supply typed keys.
+      // The first AND operand owns parameter 1; user and global filters stay
+      // in the compiled statement with their original parameter positions.
+      const correlation = { [targetPkField]: { in: [keys[0]] } };
+      const query = build(options.where ? markInternalCombinator({ AND: [correlation, options.where] }) : correlation);
+      const pk = ctx.quote(targetPkCol);
+      const ref = ctx.paramPlaceholder(1);
+      const marker = ctx.buildInClause(pk, ref, false);
+      const predicate = ctx.buildInClause(`${jTable}.${jSource}`, ref, false);
+      const subquery = `${pk} IN (SELECT ${jTable}.${jTarget} FROM ${jTable} WHERE ${predicate})`;
+      const sql = query.sql.replace(marker, () => subquery);
+      if (sql === query.sql) throw new UnsupportedFeatureError('ordered many-to-many lookup', 'batched');
+      queries.push({ sql, params: [ctx.inClauseParam(sources), ...query.params.slice(1)], transform: query.transform });
+    } else if (ordered || keys.length <= MAX_RELATION_KEYS) {
+      queries.push(byKey(keys));
+    } else {
+      for (let i = 0; i < keys.length; i += MAX_RELATION_KEYS) {
+        queries.push(byKey(keys.slice(i, i + MAX_RELATION_KEYS)));
+      }
+    }
+
+    // (3) Walk the ordered targets once, advancing only the parents linked
+    // to each row. A shared target can fall on one page but not another.
+    const results = await Promise.all(queries.map((q) => ctx.exec(q.sql, q.params, q.preparedName)));
+    for (const [i, result] of results.entries()) {
+      const targets = queries[i]!.transform(result) as Row[];
+      assertCorrelationKeyProjected(targets, targetPkField, relName, targetMeta.name);
+      for (const target of targets) {
+        const key = keyOf(target[targetPkField]);
+        const linked = links.get(key);
+        if (!linked) continue;
+        let row = shared?.get(key);
+        for (const bucket of linked) {
+          if (bucket.skip > 0) {
+            bucket.skip--;
+          } else if (bucket.rows.length !== page.limit) {
+            if (!row) {
+              row = target;
+              shared?.set(key, row);
+              retained.push(row);
+            }
+            bucket.rows.push(row);
+          }
+        }
+      }
+    }
+  };
+
+  if (bySource) {
+    await Promise.all(jResults.map((result, i) => loadTargets([result], jChunks[i])));
+  } else {
+    await loadTargets(jResults);
+  }
+  for (const parent of parents) parent[relName] = buckets.get(keyOf(parent[parentRefField]))?.rows ?? [];
+
+  // Recurse once per retained target, even if shared across parent chunks.
+  // An empty list still walks the tree for data-independent validation.
   if (options.with) {
     await loadRelationsBatched(
       { ...ctx, parentMeta: targetMeta },
-      targetsInOrder,
+      retained,
       options.with as WithClause,
       timeout,
       depth + 1,
       [...path, relName],
     );
   }
-
-  const targetByPk = new Map<string, Record<string, unknown>>();
-  for (const t of targetsInOrder) targetByPk.set(keyOf(t[targetPkField]), t);
-
-  // (3) Stitch. Iterate `targetsInOrder` (already ordered by the relation's
-  // orderBy) and pick the ones each parent links to, so per-parent order honours
-  // orderBy; then apply the per-relation `limit` client-side.
-  //
-  // CLIENT-SIDE ON PURPOSE, and not an oversight of the per-parent pushdown the
-  // to-one/to-many loader uses. That pushdown ranks the follow-up rows with
-  // `ROW_NUMBER() OVER (PARTITION BY <correlation column>)`, and this query has
-  // no such column: step (2) reads TARGET rows by their own primary key, the
-  // parent correlation lives one hop back in the junction, and a single target
-  // row is legitimately linked to many parents, so it must be fetched once and
-  // attached several times. Partitioning by parent would mean joining the
-  // junction into the follow-up and returning one copy of the target row per
-  // link, which spends exactly the bytes the pushdown exists to save; and the
-  // bound would still have to respect a `limit` measured per parent, not per
-  // fetched row. So the m2m loader keeps the slice below, on every engine.
-  const end = page.limit === undefined ? undefined : (page.offset ?? 0) + page.limit;
-  for (const parent of parents) {
-    const linked = new Set((targetsBySource.get(keyOf(parent[parentRefField])) ?? []).map(keyOf));
-    if (linked.size === 0) {
-      parent[relName] = [];
-      continue;
-    }
-    const out: Record<string, unknown>[] = [];
-    for (const t of targetsInOrder) {
-      // Checked before the push, so `limit: 0` keeps nothing.
-      if (end !== undefined && out.length >= end) break;
-      if (linked.has(keyOf(t[targetPkField]))) out.push(t);
-    }
-    parent[relName] = pageOf(out, { offset: page.offset });
-  }
-
-  stripFields(targetsInOrder, proj.strip);
+  stripFields(retained, proj.strip);
 }
 
 /**

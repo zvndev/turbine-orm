@@ -67,12 +67,18 @@ export interface NestedWriteContext {
    * many-to-many connect adds a junction row rather than moving one.
    */
   scopedConnect?: boolean;
+  /** SQL engines with RETURNING, no middleware observing rows and no per-call filters. */
+  batchChildren?: boolean;
   tx: {
     table<T extends object>(
       name: string,
     ): {
       create(args: { data: Partial<T> }): Promise<T>;
-      createMany(args: { data: Partial<T>[]; skipDuplicates?: boolean }): Promise<T[]>;
+      createMany(args: {
+        data: Partial<T>[];
+        skipDuplicates?: boolean;
+        returning?: false;
+      }): Promise<T[] | { count: number }>;
       update(args: {
         where: Record<string, unknown>;
         data: Record<string, unknown>;
@@ -85,7 +91,12 @@ export interface NestedWriteContext {
       }): Promise<{ count: number }>;
       delete(args: { where: Record<string, unknown> }): Promise<T>;
       deleteMany(args: { where: Record<string, unknown> }): Promise<{ count: number }>;
-      findMany(args: { where: Record<string, unknown>; warnOnUnlimited?: boolean }): Promise<T[]>;
+      findMany(args: {
+        where: Record<string, unknown>;
+        warnOnUnlimited?: boolean;
+        limit?: number;
+        select?: Record<string, boolean>;
+      }): Promise<T[]>;
       findUnique(args: { where: Record<string, unknown>; with?: Record<string, unknown> }): Promise<T | null>;
       findFirst(args: { where: Record<string, unknown> }): Promise<T | null>;
     };
@@ -1516,10 +1527,7 @@ async function processHasManyCreate(
         // instead of being written as NULL, and the rows still reach the
         // database in the caller's array order exactly as the single statement
         // put them there. A uniform array is one run and one identical call.
-        const injected = items.map((item) => injectForeignKey(item, rel, parentRow, ctx.schema));
-        for (const run of createManyShapeRuns(injected)) {
-          await ctx.tx.table(rel.to).createMany({ data: run });
-        }
+        await insertChildren(ctx, rel, parentRow, items);
       }
     }
   }
@@ -1528,12 +1536,7 @@ async function processHasManyCreate(
   // relation writes (as in Prisma), inserted in the caller's order.
   if (ops.createMany !== undefined) {
     const { rows, skipDuplicates } = nestedCreateManyRows(ops.createMany, relName, ctx.schema.tables[rel.to]);
-    if (rows.length > 0) {
-      const injected = rows.map((row) => injectForeignKey(row, rel, parentRow, ctx.schema));
-      for (const run of createManyShapeRuns(injected)) {
-        await ctx.tx.table(rel.to).createMany({ data: run, ...(skipDuplicates ? { skipDuplicates: true } : {}) });
-      }
-    }
+    await insertChildren(ctx, rel, parentRow, rows, skipDuplicates);
   }
 
   // connect
@@ -1551,6 +1554,24 @@ async function processHasManyCreate(
       const op = item as { where: Record<string, unknown>; create: Record<string, unknown> };
       await connectOrCreate(ctx, rel, op, parentRow);
     }
+  }
+}
+
+/** The final read supplies the tree; these inserts need no rows back. */
+async function insertChildren(
+  ctx: NestedWriteContext,
+  rel: RelationDef,
+  parentRow: Record<string, unknown>,
+  rows: Record<string, unknown>[],
+  skipDuplicates = false,
+): Promise<void> {
+  const injected = rows.map((row) => injectForeignKey(row, rel, parentRow, ctx.schema));
+  for (const data of createManyShapeRuns(injected)) {
+    await ctx.tx.table(rel.to).createMany({
+      data,
+      ...(skipDuplicates && { skipDuplicates: true }),
+      ...(ctx.batchChildren && { returning: false }),
+    });
   }
 }
 
@@ -1767,6 +1788,10 @@ function assertConnectInScope(
   for (let i = 0; i < fks.length; i++) {
     const fkField = childTable.reverseColumnMap[fks[i]!] ?? fks[i]!;
     const refField = parentTable?.reverseColumnMap[refs[i]!] ?? refs[i]!;
+    // An omitted (for example PII-tagged) field is not a database NULL.
+    if (!Object.hasOwn(child, fkField) || child[fkField] === undefined) {
+      throw new ValidationError(`scopedConnect cannot verify ownership: "${rel.to}.${fkField}" was not returned.`);
+    }
     const current = key(child[fkField]);
     if (current === null) continue;
     if (current === key(parentRow[refField])) continue;
@@ -1784,32 +1809,71 @@ async function batchConnect(
   items: Record<string, unknown>[],
   parentRow: Record<string, unknown>,
 ): Promise<void> {
-  const fks = normalizeKeyColumns(rel.foreignKey);
-  const refs = normalizeKeyColumns(rel.referenceKey);
-
   const childTable = ctx.schema.tables[rel.to];
   if (!childTable) return;
 
-  // Validate all targets exist
-  for (const target of items) {
-    const existing = await ctx.tx.table(rel.to).findUnique({ where: target });
+  const data = injectForeignKey({}, rel, parentRow, ctx.schema);
+  const fks = normalizeKeyColumns(rel.foreignKey);
+  const fk = childTable.reverseColumnMap[fks[0]!] ?? fks[0]!;
+  const pk = childTable.primaryKey[0]!;
+  const field = childTable.reverseColumnMap[pk] ?? pk;
+  // A moved key, per-row timestamp or repeated selector makes write order
+  // observable. Keep those, composite keys and arbitrary predicates row-wise.
+  const ids =
+    ctx.batchChildren &&
+    rel.type === 'hasMany' &&
+    items.length > 1 &&
+    childTable.primaryKey.length === 1 &&
+    fks.length === 1 &&
+    pk !== fks[0] &&
+    data[fk] != null &&
+    typeof data[fk] !== 'object' &&
+    columnOperandKind(childTable, pk) === 'scalar' &&
+    !childTable.columns.some((c) => c.updatedAt || (c.pii && c.name === fks[0])) &&
+    items.every(isPlainRecord)
+      ? simplePkSelectors(items, field)
+      : null;
+  let where: Record<string, unknown> | undefined;
+  let found: Map<string, Record<string, unknown>> | undefined;
+  if (
+    ids?.every((id) => typeof id === 'string' || typeof id === 'bigint' || Number.isSafeInteger(id)) &&
+    new Set(ids.map(keyOf)).size === ids.length
+  ) {
+    where = { [field]: { in: ids } };
+    const rows = await ctx.tx.table<Record<string, unknown>>(rel.to).findMany({
+      where,
+      select: { [field]: true, ...(ctx.scopedConnect && { [fk]: true }) },
+      limit: ids.length, // Override a smaller client defaultLimit.
+      warnOnUnlimited: false,
+    });
+    found = new Map(rows.map((row) => [keyOf(row[field]), row]));
+    // A driver may decode distinct database keys to the same JS value. In
+    // that case no map entry can establish which row's ownership to check.
+    if (found.size !== rows.length) found = undefined;
+  }
+
+  // Validate in caller order. A key absent under its supplied spelling might
+  // still resolve (e.g. '02' and 2); ask the database and keep separate writes.
+  for (const [i, target] of items.entries()) {
+    const hit = found?.get(keyOf(ids![i]));
+    if (!hit) where = undefined;
+    const existing = hit ?? (await ctx.tx.table<Record<string, unknown>>(rel.to).findUnique({ where: target }));
     if (!existing) {
       throw new ValidationError(`connect: no ${rel.to} row found matching ${describeTargetForMessage(target)}.`);
     }
-    assertConnectInScope(ctx, rel, existing as Record<string, unknown>, parentRow, target);
+    assertConnectInScope(ctx, rel, existing, parentRow, target);
   }
 
-  // Build FK update data to point children at parent
-  const updateData: Record<string, unknown> = {};
-  for (let i = 0; i < fks.length; i++) {
-    const fkField = childTable.reverseColumnMap[fks[i]!] ?? fks[i]!;
-    const refField = ctx.schema.tables[rel.from]?.reverseColumnMap[refs[i]!] ?? refs[i]!;
-    updateData[fkField] = parentRow[refField];
+  if (where) {
+    // Recheck ownership in the UPDATE in case it changed after the read.
+    if (ctx.scopedConnect) where = markInternalCombinator(scopeWhereToParent(where, { OR: [{ [fk]: null }, data] }));
+    const { count } = await ctx.tx.table(rel.to).updateMany({ where, data });
+    if (count !== items.length) throw new NotFoundError({ table: rel.to, where, operation: 'update' });
+    return;
   }
 
-  // Update each matching child
   for (const target of items) {
-    await ctx.tx.table(rel.to).update({ where: target, data: updateData });
+    await ctx.tx.table(rel.to).update({ where: target, data });
   }
 }
 

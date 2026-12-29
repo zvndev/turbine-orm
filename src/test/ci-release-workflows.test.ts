@@ -104,6 +104,8 @@ function step(block: string[], name: string): string {
 
 const ci = jobs(read('ci.yml'));
 const release = jobs(read('release.yml'));
+const nightlyText = read('nightly.yml');
+const nightly = jobs(nightlyText);
 const gatesText = read('gates.yml');
 const gates = jobs(gatesText);
 
@@ -141,6 +143,132 @@ describe('ci.yml and release.yml share one gate workflow', () => {
 
   it('the gates run only after the ancestry guard', () => {
     assert.deepEqual(needs(job(release, 'gates')), ['tag-ancestry']);
+  });
+});
+
+it('the shared gate tests the standalone site and applies the root production policy to its lockfile', () => {
+  const site = job(gates, 'site');
+  const text = site.join('\n');
+  assert.ok(needs(job(gates, 'gates-ok')).includes('site'));
+  assert.match(text, /^ {4}defaults:\n {6}run:\n {8}working-directory: site$/m);
+  assert.equal(text.match(/working-directory:/g)?.length, 1, 'a step overrides the site working directory');
+  assert.match(text, /uses: actions\/setup-node@[^\n]+\n {8}with:\n {10}node-version: 24\n/);
+  assert.match(text, /^ {10}cache-dependency-path: site\/package-lock\.json$/m);
+  const policy = 'npm audit --omit=dev --audit-level=high';
+  assert.ok(step(job(gates, 'security'), 'Audit production dependencies (blocking)').includes(`run: ${policy}`));
+  const commands = steps(site)
+    .map((s) => /^ +(?:- )?run: (.+)$/m.exec(s.text)?.[1])
+    .filter(Boolean);
+  assert.deepEqual(commands, ['npm ci', 'npm test', policy]);
+  assert.doesNotMatch(text, /^ +(?:- )?(?:if|continue-on-error|environment):/m);
+});
+
+describe('nightly publishes only the tested prerelease', () => {
+  it('only successful main push CI can prepare the exact commit, with no publish privileges', () => {
+    const prep = job(nightly, 'prepare-next').join('\n');
+    assert.match(
+      nightlyText,
+      /workflow_run:\n {4}workflows: \['CI'\]\n {4}types: \[completed\]\n {4}branches: \[main\]/,
+    );
+    assert.match(nightlyText, /^permissions:\n {2}contents: read\n\njobs:/m);
+    assert.match(
+      nightlyText,
+      /^ {2}cancel-in-progress: \$\{\{ github\.event_name == 'schedule' \|\| github\.event\.workflow_run\.head_sha == github\.sha \}\}$/m,
+    );
+    assert.doesNotMatch(prep, /^ {4}(?:permissions|environment):/m);
+    assert.doesNotMatch(prep, /secrets\.|continue-on-error:|npm publish/);
+    assert.doesNotMatch(prep, /^ {8}if:/m, 'preparation steps must not skip verification');
+    assert.ok(
+      prep.includes(
+        [
+          '    if: >-',
+          "      github.event_name == 'workflow_run' &&",
+          "      github.event.workflow_run.conclusion == 'success' &&",
+          "      github.event.workflow_run.head_branch == 'main' &&",
+          "      github.event.workflow_run.event == 'push' &&",
+          '      github.event.workflow_run.head_sha == github.sha\n',
+        ].join('\n'),
+      ),
+    );
+    assert.match(
+      prep,
+      /uses: actions\/checkout@[^\n]+\n {8}with:\n {10}ref: \$\{\{ github\.event\.workflow_run\.head_sha \}\}/,
+    );
+  });
+
+  it('stamps before building, runs prepack, and tests the resulting archive before upload', () => {
+    const prep = job(nightly, 'prepare-next');
+    const text = prep.filter((l) => !/^\s*#/.test(l)).join('\n');
+    assert.doesNotMatch(text, /npm_config_ignore_scripts|--ignore-scripts/);
+    assert.equal(pkg.scripts.prepack, 'node scripts/strip-prepare.mjs');
+    assert.match(text, /^ {10}NEXT_VERSION="\$\{CURRENT\}-next\.\$\{SHORT_SHA\}"$/m);
+    let last = -1;
+    for (const marker of [
+      'run: npm ci',
+      'SHORT_SHA=$(git rev-parse --short HEAD)',
+      'CURRENT=$(jq -er .version package.json)',
+      'NEXT_VERSION=',
+      'npm version "$NEXT_VERSION" --no-git-tag-version',
+      'run: npm run lint',
+      'run: npm run typecheck',
+      'run: npm run test:unit',
+      'run: npm run build',
+      'npm pack --silent',
+      'TARBALL="$RUNNER_TEMP/turbine-orm-next.tgz"',
+      'mv "$PACKED" "$TARBALL"',
+      'tar -xzOf "$TARBALL" package/package.json',
+      '.name == "turbine-orm" and .version == $version',
+      'has("prepare")',
+      'sha256sum "$TARBALL"',
+      'openssl dgst -sha512 -binary "$TARBALL"',
+      'node scripts/check-pg-floor.mjs "$TARBALL"',
+      'uses: actions/upload-artifact@',
+    ]) {
+      const at = text.indexOf(marker);
+      assert.ok(at > last, `missing or out of order: ${marker}`);
+      last = at;
+    }
+    assert.match(text, /name: next-tarball\n {10}path: \$\{\{ runner\.temp \}\}\/turbine-orm-next\.tgz/);
+    for (const key of ['version', 'sha256', 'integrity']) {
+      assert.ok(text.includes(`${key}: \${{ steps.pack.outputs.${key} }}`));
+      assert.ok(text.includes(`echo "${key}=`));
+    }
+  });
+
+  it('the protected job needs preparation and runs no checkout, build, install or lifecycle scripts', () => {
+    const publish = job(nightly, 'publish-next');
+    const text = publish.filter((l) => !/^\s*#/.test(l)).join('\n');
+    assert.deepEqual(needs(publish), ['prepare-next']);
+    assert.doesNotMatch(text, /^ +(?:if|continue-on-error):/m);
+    assert.doesNotMatch(text, /actions\/checkout@|npm (?:ci|install|run|pack)\b/);
+    assert.match(text, /^ {4}permissions:\n {6}id-token: write\n {4}environment: release$/m);
+    assert.match(text, /^ {4}env:\n {6}npm_config_ignore_scripts: 'true'$/m);
+    const pub = step(publish, 'Publish to npm with @next tag');
+    assert.match(pub, /npm publish "\$TARBALL" --tag next --provenance --access public --ignore-scripts$/m);
+    assert.match(pub, /NPM_TOKEN: \$\{\{ secrets\.NPM_TOKEN \}\}/);
+    assert.equal(nightlyText.match(/secrets\.NPM_TOKEN/g)?.length, 1);
+  });
+
+  it('verifies the downloaded bytes and version before publishing, then checks registry integrity', () => {
+    const publish = job(nightly, 'publish-next');
+    const text = publish.join('\n');
+    assert.match(text, /uses: actions\/download-artifact@[^\n]+\n {8}with:\n {10}name: next-tarball/);
+    assert.match(text, /^ {10}path: \$\{\{ runner\.temp \}\}\/next-package$/m);
+    const verify = step(publish, 'Verify the tested prerelease');
+    assert.match(verify, /^ {10}TARBALL: \$\{\{ runner\.temp \}\}\/next-package\/turbine-orm-next\.tgz$/m);
+    assert.match(verify, /echo "TARBALL=\$TARBALL" >> "\$GITHUB_ENV"/);
+    assert.match(verify, /needs\.prepare-next\.outputs\.sha256/);
+    assert.match(verify, /sha256sum "\$TARBALL"/);
+    assert.match(verify, /"\$ACTUAL" != "\$TESTED_SHA256"/);
+    assert.match(verify, /needs\.prepare-next\.outputs\.integrity/);
+    assert.match(verify, /"\$INTEGRITY" != "\$TESTED_INTEGRITY"/);
+    assert.match(verify, /needs\.prepare-next\.outputs\.version/);
+    assert.match(verify, /"\$TAR_VERSION" != "\$NEXT_VERSION"/);
+    assert.ok(text.indexOf(verify) < text.indexOf('npm publish "$TARBALL"'));
+    const registry = step(publish, 'Verify registry integrity');
+    assert.match(registry, /needs\.prepare-next\.outputs\.integrity/);
+    assert.match(registry, /dist\.integrity --prefer-online/);
+    assert.match(registry, /"\$STORED" != "\$TESTED_INTEGRITY"/);
   });
 });
 

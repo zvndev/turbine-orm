@@ -5031,7 +5031,11 @@ export class PowqlInterface<T extends object = Record<string, unknown>> implemen
           unknown
         >,
     };
-    return { schema: this.schema, tx: unlockNestedWriteTx(tx) as unknown as NestedWriteContext['tx'] };
+    return {
+      schema: this.schema,
+      tx: unlockNestedWriteTx(tx) as unknown as NestedWriteContext['tx'],
+      scopedConnect: this.options.scopedConnect === true,
+    };
   }
 
   delete<

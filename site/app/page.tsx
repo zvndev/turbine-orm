@@ -1,4 +1,3 @@
-import type { Metadata } from 'next';
 import Link from 'next/link';
 import { codeToHtml } from 'shiki';
 import { CodeTabs } from '../components/CodeTabs';
@@ -6,16 +5,13 @@ import { CopyButton } from '../components/CopyButton';
 import { HeroFallback } from '../components/hero/HeroFallback';
 import { HeroStage } from '../components/hero/HeroStage';
 import { SiteFooter, SiteHeader } from '../components/SiteChrome';
-import { BENCH, measuredOn, ms, overheadPercent, SPEED_CLAIM, shortRatio, timesTurbine } from '../lib/bench';
-
-export const metadata: Metadata = {
-  title: 'Turbine ORM: raw SQL speed, zero raw SQL',
-  description:
-    `The TypeScript ORM for Postgres, ${SPEED_CLAIM}. A whole page of nested data in one round trip, types down to the last relation, one dependency, and tools for your coding agent. MIT.`,
-};
+import { BENCH, measuredOn, ms, shortRatio, timesTurbine } from '../lib/bench';
+import { HOME_DESCRIPTION } from '../lib/marketing';
+import { TURBINE_VERSION } from '../lib/version';
 
 /*
  * Every figure on this page has a source in the repo:
+ *   100 post IDs:        src/test/nested-write-batch.test.ts
  *   benchmark figures:   lib/bench-results.json, a copy of benchmarks/results-<version>.json
  *   97% (up from 73%):   evals/AGENT-EVAL-0.73.0.md, CHANGELOG 0.73.0
  */
@@ -24,9 +20,10 @@ const examples = [
   {
     label: 'Read',
     file: 'feed.ts',
-    caption: 'A user, their five latest posts and every comment with its author. One round trip, typed to the last field.',
+    caption: 'Each user’s five latest posts and every comment with its author. One round trip with the join strategy.',
     code: `const feed = await db.users.findMany({
   where: { orgId },
+  relationLoadStrategy: 'join',
   with: {
     posts: {
       orderBy: { createdAt: 'desc' },
@@ -93,16 +90,22 @@ feed[0].posts[0].comments[0].author.name; // string, autocompleted`,
 ];
 
 const stats = [
-  { value: shortRatio(timesTurbine('drizzle')), label: 'faster than Drizzle', note: 'geometric mean, see benchmarks' },
-  { value: '1', label: 'round trip for nested data', note: 'no N+1, no waterfalls' },
-  { value: 'pg', label: 'the only dependency', note: 'no engine, no WASM' },
-  { value: '97%', label: 'agent first-try pass rate', note: 'with the bundled agent skill' },
+  { value: '100', label: 'posts linked by ID', note: '1 lookup + 1 update on posts' },
+  { value: '1', label: 'round trip with join', note: 'users, posts and comments' },
+  { value: 'pg', label: 'only runtime dependency', note: 'no engine binary, no WASM' },
+  { value: '97%', label: 'first-try pass rate', note: '0.73.0 eval with the agent skill' },
 ];
 
 const pains = [
   {
-    pain: 'Forty queries to render one page.',
-    fix: 'Ask for users, their posts and every comment in one call. It all comes back in one round trip, already nested and typed.',
+    pain: 'Two queries for every post you link.',
+    fix: (
+      <>
+        In the <Link href="/benchmarks">0.96.1 test</Link>, linking 100 distinct post IDs took one lookup and one
+        update on the posts table. PostgreSQL and SQLite can batch these{' '}
+        <Link href="/nested-writes">simple connections</Link> when no middleware or global filters apply.
+      </>
+    ),
   },
   {
     pain: 'One bad filter away from an empty table.',
@@ -172,8 +175,8 @@ const safety = [
     body: 'Dropping a table or a column waits until you type "destroy my data". In CI you pass a flag, on purpose.',
   },
   {
-    title: 'Errors you can ship anywhere',
-    body: 'Error messages name the fields, never the values, so they go straight to your error tracker without a scrubbing rule.',
+    title: 'Keep posts with their owner',
+    body: 'Enable scopedConnect to reject a nested connect that would move a post to a different user, even inside an explicit transaction.',
   },
   {
     title: 'A data browser that can’t break things',
@@ -181,7 +184,7 @@ const safety = [
   },
   {
     title: 'It finds your missing indexes',
-    body: 'turbine doctor spots every relation without an index, ranks them by cost and writes the migration for you.',
+    body: 'turbine doctor ranks missing foreign key indexes by read benefit and write cost. Add --fix to generate a migration.',
   },
 ];
 
@@ -191,12 +194,12 @@ const inTheBox = [
   { title: 'Full-text search', body: 'Real search over your text columns. No search cluster to run.', href: '/filtering#full-text-search' },
   { title: 'Row-level security', body: 'Let Postgres decide who sees which rows.', href: '/transactions' },
   { title: 'Batched queries', body: 'Send a whole dashboard of queries in one round trip.', href: '/transactions' },
-  { title: 'Streaming', body: 'Walk millions of rows without running out of memory.', href: '/queries#findmanystream' },
+  { title: 'Streaming', body: 'Read rows in batches through a Postgres cursor.', href: '/queries#findmanystream' },
   { title: 'Soft delete and tenancy', body: 'Set a filter once and every query on the table respects it.', href: '/global-filters' },
   { title: 'Query plans', body: 'Ask Postgres why a query is slow, right from your code.', href: '/client#explain' },
   { title: 'Metrics', body: 'Latency percentiles and a local dashboard. No SaaS.', href: '/observability' },
   { title: 'Typed errors', body: 'Every error has a code and a link to the fix.', href: '/errors' },
-  { title: 'Many-to-many', body: 'Join tables found and wired up for you.', href: '/relations' },
+  { title: 'Many-to-many', body: 'Keep the right page order across 32,001 tags.', href: '/benchmarks' },
   { title: 'More databases', body: 'SQLite, MySQL and SQL Server when you need them.', href: '/engines' },
 ];
 
@@ -212,8 +215,8 @@ export default async function Home() {
     '@context': 'https://schema.org',
     '@type': 'SoftwareApplication',
     name: 'Turbine ORM',
-    description:
-      `The TypeScript ORM for Postgres, ${SPEED_CLAIM}. Nested data in one round trip, types down to the last relation, one dependency (pg), and read-only tools for coding agents. MIT.`,
+    description: HOME_DESCRIPTION,
+    softwareVersion: TURBINE_VERSION,
     applicationCategory: 'DeveloperApplication',
     operatingSystem: 'Any',
     url: 'https://turbineorm.dev',
@@ -237,14 +240,14 @@ export default async function Home() {
           <div className="hero-inner">
             <p className="eyebrow">The TypeScript ORM for Postgres</p>
             <h1 id="hero-title" className="hero-title">
-              Raw SQL speed.
+              Nested data.
               <br />
-              <span className="hero-title-accent">Zero raw SQL.</span>
+              <span className="hero-title-accent">One typed call.</span>
             </h1>
 
             <p className="hero-lede">
-              Turbine is the TypeScript ORM that keeps up with Postgres. Your data arrives in one round trip, every
-              field is typed down to the last relation, and the only thing you install is <code>pg</code>.
+              Load users, their posts and each post&apos;s comments with one <code>findMany</code>. Choose a single
+              SQL statement or let Turbine batch related rows. TypeScript knows every field either way.
             </p>
 
             <div className="hero-actions">
@@ -306,7 +309,7 @@ export default async function Home() {
             <h2 id="api-title" className="section-title">
               The API you already know.
               <br />
-              The speed you never got.
+              Types at every level.
             </h2>
             <p className="section-lede">
               If you have written Prisma, you can write Turbine today: <code>findMany</code>, <code>where</code>,{' '}
@@ -319,17 +322,15 @@ export default async function Home() {
         {/* ========== BENCHMARKS ========== */}
         <section className="section" aria-labelledby="bench-title">
           <header className="section-head">
-            <p className="eyebrow">Benchmarks</p>
+            <p className="eyebrow">Benchmarks · {measuredOn()}</p>
             <h2 id="bench-title" className="section-title">
-              {shortRatio(timesTurbine('prisma'))} faster than Prisma.
-              <br />
-              {shortRatio(timesTurbine('drizzle'))} faster than Drizzle.
+              How Turbine {BENCH.version} compared.
             </h2>
             <p className="section-lede">
-              Same schema, same data, same connection pool, real query shapes. Turbine adds{' '}
-              {overheadPercent(overhead.turbine).slice(1)} to SQL written by hand, Drizzle{' '}
-              {overheadPercent(overhead.drizzle).slice(1)} and Prisma {overheadPercent(overhead.prisma).slice(1)}. We
-              publish where we lose, too.
+              Across {BENCH.geomean.ratioToFastest.scenarios} queries, Drizzle took{' '}
+              {shortRatio(timesTurbine('drizzle'))} as long as Turbine and Prisma took{' '}
+              {shortRatio(timesTurbine('prisma'))} as long, by geometric mean. The chart compares the{' '}
+              {overhead.scenarios} queries that also had a hand-written SQL version.
             </p>
           </header>
 
@@ -351,22 +352,19 @@ export default async function Home() {
 
             <div className="bench-notes">
               <div className="note">
-                <p className="note-figure">
-                  {Math.round(BENCH.latency.drizzleTransaction[rttFar] / BENCH.latency.turbinePipeline[rttFar])}x faster
-                  dashboards
-                </p>
+                <p className="note-figure">Five dashboard queries</p>
                 <p>
-                  Five dashboard queries sent as one batch, {BENCH.latency.rtt[rttFar]} ms from the database:{' '}
-                  {Math.round(BENCH.latency.turbinePipeline[rttFar])} ms instead of{' '}
-                  {Math.round(BENCH.latency.drizzleTransaction[rttFar])} ms for a transaction.
+                  At {BENCH.latency.rtt[rttFar]} ms simulated latency, a Turbine pipeline took{' '}
+                  {Math.round(BENCH.latency.turbinePipeline[rttFar])} ms and a Drizzle transaction took{' '}
+                  {Math.round(BENCH.latency.drizzleTransaction[rttFar])} ms.
                 </p>
               </div>
               <div className="note note-loss">
-                <p className="note-figure">Where we lose</p>
+                <p className="note-figure">Where we lost</p>
                 <p>
-                  Row-by-row streaming. Against Drizzle&apos;s 1.0 release candidate our per-row stream takes{' '}
+                  Row-by-row streaming. Against Drizzle&apos;s 1.0 release candidate our per-row stream took{' '}
                   {perRowStream ? ms(perRowStream.median) : ''} ms to its {rcStream ? ms(rcStream.median) : ''}. The
-                  batched stream ties.
+                  batched stream tied.
                 </p>
               </div>
             </div>
@@ -392,8 +390,9 @@ export default async function Home() {
               Turbine keeps it on the track.
             </h2>
             <p className="section-lede">
-              Turbine ships an agent skill and an MCP server for Claude Code, Cursor and the rest. With the skill
-              installed, agents wrote correct Turbine queries on the first try 97% of the time, up from 73%.
+              Turbine ships an agent skill and an MCP server. In the{' '}
+              <a href="https://github.com/zvndev/turbine-orm/blob/main/evals/AGENT-EVAL-0.73.0.md">0.73.0 evaluation</a>,
+              Sonnet 5 passed 97% of query tasks on the first try with the skill, up from 73% without it.
             </p>
           </header>
           <ul className="tool-grid">
@@ -419,12 +418,12 @@ export default async function Home() {
         {/* ========== SAFETY ========== */}
         <section className="section" aria-labelledby="safety-title">
           <header className="section-head">
-            <p className="eyebrow">Production-safe</p>
+            <p className="eyebrow">Built-in checks</p>
             <h2 id="safety-title" className="section-title">
-              Safe to deploy on a Friday.
+              Catch mistakes before you write.
             </h2>
             <p className="section-lede">
-              Anything that can lose or leak data asks first. Everything else just works.
+              Guard against empty filters, accidental ownership changes and destructive migrations.
             </p>
           </header>
           <ul className="safety-grid">

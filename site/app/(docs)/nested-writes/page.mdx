@@ -70,6 +70,8 @@ await db.users.create({
 
 A target that does not exist throws `ValidationError` ([E003](/errors#e003)).
 
+On PostgreSQL and SQLite, Turbine can batch simple `hasMany` links by distinct primary key. For example, the [100-post test](https://github.com/zvndev/turbine-orm/blob/v0.96.1/src/test/nested-write-batch.test.ts) records **one lookup and one update** on the posts table. Parent queries and transaction control are separate. More complex selectors, repeated keys, middleware and global filters keep the per-row path.
+
 ### Connecting a row someone else owns, `scopedConnect`
 
 On a to-many relation, `connect: { id: 42 }` moves row 42 to this parent, even when another parent owns it. A handler that forwards client-supplied ids into `connect` lets a caller take another tenant's rows:
@@ -93,7 +95,9 @@ await db.users.update({ where: { id: 7 }, data: { posts: { connect: { id: 42 } }
 
 With it on, a `connect` or `connectOrCreate` on `hasMany` or `hasOne` that finds an existing child succeeds only when the child has no parent or already belongs to this one. Composite foreign keys are covered. Many-to-many connects add a junction row instead of moving one, so `scopedConnect` does not check them; authorize those ids yourself.
 
-It is off by default because some code moves rows between parents on purpose. Turn it on in a test environment to find those call sites, and rewrite them as explicit updates.
+The same rule applies inside `$transaction` and when Turbine opens the transaction for you. It is off by default because some code moves rows between parents on purpose. Turn it on in a test environment to find those call sites, and rewrite them as explicit updates.
+
+If the ownership field is absent from the read, for example because it is marked as PII, `scopedConnect` refuses the operation. Only a database `NULL` means the child is unowned.
 
 ### connectOrCreate, connect or insert
 
